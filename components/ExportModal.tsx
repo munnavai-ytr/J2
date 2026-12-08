@@ -8,19 +8,25 @@ import {
   Download,
   Film,
   Loader2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
+  AudioExportFailedError,
   detectExportCapabilities,
   exportScenePlanVideo,
   formatBytesCompact,
 } from '@/lib/export-video';
 import { STRINGS } from '@/lib/strings';
 import type {
+  AudioClipRecord,
   ExportCapabilities,
   ExportProgressState,
   Resolution,
   ScenePlan,
+  SubtitleCue,
+  VoiceMode,
 } from '@/lib/types';
 
 interface ExportModalProps {
@@ -29,6 +35,12 @@ interface ExportModalProps {
   initialResolution: Resolution;
   smartText: boolean;
   subtitles: boolean;
+  subtitleCues: SubtitleCue[];
+  voiceEnabled: boolean;
+  voiceMode: VoiceMode;
+  voiceClipsBySceneId: Record<string, AudioClipRecord>;
+  ownVoiceBytes: ArrayBuffer | null;
+  sfxEnabled: boolean;
   capabilities: ExportCapabilities | null;
   onCapabilitiesResolved: (caps: ExportCapabilities) => void;
   onClose: () => void;
@@ -40,6 +52,12 @@ export default function ExportModal({
   initialResolution,
   smartText,
   subtitles,
+  subtitleCues,
+  voiceEnabled,
+  voiceMode,
+  voiceClipsBySceneId,
+  ownVoiceBytes,
+  sfxEnabled,
   capabilities,
   onCapabilitiesResolved,
   onClose,
@@ -102,7 +120,7 @@ export default function ExportModal({
     onClose();
   };
 
-  const handleStartExport = async () => {
+  const handleStartExport = async (allowSilentFallback = false) => {
     if (!capabilities) return;
     revokeActiveBlobUrl();
 
@@ -114,9 +132,14 @@ export default function ExportModal({
         ? '1080p'
         : '720p';
 
+    const audioRequested = (voiceEnabled || sfxEnabled) && !allowSilentFallback;
+    const useMp4Video =
+      effectiveRes === '1080p'
+        ? capabilities.mp4Supported1080p
+        : capabilities.mp4Supported720p;
+
     const format =
-      (effectiveRes === '1080p' && capabilities.mp4Supported1080p) ||
-      (effectiveRes === '720p' && capabilities.mp4Supported720p)
+      useMp4Video && (!audioRequested || capabilities.aacSupported)
         ? 'mp4'
         : 'webm';
 
@@ -133,6 +156,13 @@ export default function ExportModal({
         resolution: effectiveRes,
         smartText,
         subtitles,
+        subtitleCues,
+        voiceEnabled,
+        voiceMode,
+        voiceClipsBySceneId,
+        ownVoiceBytes,
+        sfxEnabled,
+        allowSilentFallback,
         capabilities,
         signal: controller.signal,
         onProgress: (progress) => {
@@ -165,8 +195,18 @@ export default function ExportModal({
         fileName: result.fileName,
         byteLength: result.blob.size,
         resolution: effectiveRes,
+        hasAudio: result.hasAudio,
       });
     } catch (error) {
+      if (error instanceof AudioExportFailedError) {
+        setExportState({
+          status: 'needs_silent_confirm',
+          audioErrorMessage: error.message,
+          resolution: effectiveRes,
+        });
+        return;
+      }
+
       const msg =
         error instanceof Error && error.message
           ? error.message
@@ -184,15 +224,20 @@ export default function ExportModal({
     abortControllerRef.current?.abort();
   };
 
+  const audioRequested = voiceEnabled || sfxEnabled;
   const canAnyExport =
     capabilities !== null &&
     (capabilities.mp4Supported720p ||
       capabilities.mp4Supported1080p ||
+      capabilities.webmWebCodecsSupported ||
       capabilities.webmFallbackSupported);
 
-  const isMp4Available =
+  const isMp4VideoAvailable =
     capabilities !== null &&
     (capabilities.mp4Supported720p || capabilities.mp4Supported1080p);
+  const willExportMp4 =
+    isMp4VideoAvailable &&
+    (!audioRequested || Boolean(capabilities?.aacSupported));
 
   return (
     <AnimatePresence>
@@ -270,22 +315,36 @@ export default function ExportModal({
                 </div>
               ) : (
                 <>
-                  {/* Format Notice */}
+                  {/* Format & Audio Codec Notice */}
                   <div className="rounded-xl border border-white/[0.08] bg-[#10131C] p-3.5 text-xs text-[#A1A7B8]">
-                    <p className="font-medium text-[#E2E5EE]">
-                      {isMp4Available
-                        ? STRINGS.export.formatMp4Label
-                        : STRINGS.export.formatWebmFallbackLabel}
-                    </p>
-                    {!isMp4Available ? (
-                      <p className="mt-1 leading-relaxed text-amber-300/90">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-medium text-[#E2E5EE]">
+                        {willExportMp4
+                          ? audioRequested
+                            ? STRINGS.export.formatMp4AudioLabel
+                            : STRINGS.export.formatMp4Label
+                          : audioRequested && capabilities.webmWebCodecsSupported
+                          ? STRINGS.export.formatWebmOpusLabel
+                          : STRINGS.export.formatWebmFallbackLabel}
+                      </p>
+                      <span className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] text-[#E2E5EE]">
+                        {audioRequested ? (
+                          <Volume2 className="h-3.5 w-3.5 text-[#8A87FA]" aria-hidden="true" />
+                        ) : (
+                          <VolumeX className="h-3.5 w-3.5 text-[#6F7689]" aria-hidden="true" />
+                        )}
+                      </span>
+                    </div>
+                    {!willExportMp4 ? (
+                      <p className="mt-1.5 leading-relaxed text-amber-300/90">
                         {STRINGS.export.formatWebmNote}
                       </p>
                     ) : null}
                   </div>
 
                   {/* Resolution picker when idle/done/error/canceled */}
-                  {exportState.status !== 'exporting' ? (
+                  {exportState.status !== 'exporting' &&
+                  exportState.status !== 'needs_silent_confirm' ? (
                     <div>
                       <p className="mb-2 text-xs font-medium text-[#A1A7B8]">
                         {STRINGS.export.resolutionLabel}
@@ -304,7 +363,7 @@ export default function ExportModal({
                           {STRINGS.export.res720Label}
                         </button>
 
-                        {capabilities.mp4Supported1080p ? (
+                        {willExportMp4 && capabilities.mp4Supported1080p ? (
                           <button
                             type="button"
                             onClick={() => setSelectedRes('1080p')}
@@ -322,6 +381,50 @@ export default function ExportModal({
                             {STRINGS.export.res1080Unsupported}
                           </div>
                         )}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* Ask User Before Exporting Silent Video When Audio Fails */}
+                  {exportState.status === 'needs_silent_confirm' ? (
+                    <div
+                      role="alertdialog"
+                      aria-label={STRINGS.export.silentConfirmTitle}
+                      className="space-y-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-xs leading-relaxed text-amber-100"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle
+                          className="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
+                          aria-hidden="true"
+                        />
+                        <div>
+                          <p className="font-semibold text-amber-100">
+                            {STRINGS.export.silentConfirmTitle}
+                          </p>
+                          <p className="mt-1 text-amber-200/90">
+                            {exportState.audioErrorMessage}
+                          </p>
+                          <p className="mt-1.5 text-amber-200/75">
+                            {STRINGS.export.silentConfirmBody}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleStartExport(true)}
+                          className="min-h-[44px] w-full rounded-xl bg-amber-500/25 px-4 text-xs font-semibold text-amber-100 transition-colors hover:bg-amber-500/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+                        >
+                          {STRINGS.export.silentConfirmProceed}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClose}
+                          className="min-h-[44px] w-full rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-4 text-xs font-medium text-[#E2E5EE] transition-colors hover:bg-[#232838]"
+                        >
+                          {STRINGS.export.silentConfirmCancel}
+                        </button>
                       </div>
                     </div>
                   ) : null}
@@ -401,6 +504,11 @@ export default function ExportModal({
                           {formatBytesCompact(exportState.byteLength)}
                         </span>
                       </div>
+                      <p className="text-[11px] text-emerald-200/85">
+                        {exportState.hasAudio
+                          ? STRINGS.export.exportedWithAudioNote
+                          : STRINGS.export.exportedSilentNote}
+                      </p>
 
                       <a
                         href={exportState.blobUrl}
@@ -414,10 +522,11 @@ export default function ExportModal({
                   ) : null}
 
                   {/* Start / Retry Button */}
-                  {exportState.status !== 'exporting' ? (
+                  {exportState.status !== 'exporting' &&
+                  exportState.status !== 'needs_silent_confirm' ? (
                     <button
                       type="button"
-                      onClick={handleStartExport}
+                      onClick={() => handleStartExport(false)}
                       className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#7A77F8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6]"
                     >
                       <Film className="h-4 w-4" aria-hidden="true" />

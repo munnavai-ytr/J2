@@ -75,13 +75,22 @@ const SCENE_ITEM_SCHEMA = {
       },
       required: ['headline'],
     },
+    narration: { type: 'STRING' },
     highlightWords: { type: 'ARRAY', items: { type: 'STRING' } },
     transition: {
       type: 'STRING',
       enum: ['fade', 'slide', 'zoom', 'wipe'],
     },
   },
-  required: ['id', 'duration', 'template', 'background', 'texts', 'transition'],
+  required: [
+    'id',
+    'duration',
+    'template',
+    'background',
+    'texts',
+    'narration',
+    'transition',
+  ],
 } as const;
 
 const SCENE_PLAN_RESPONSE_SCHEMA = {
@@ -455,6 +464,7 @@ const SYSTEM_INSTRUCTION = [
   '- Scene 1 MUST be a strong visual hook using kinetic_title.',
   '- Vary templates and transitions across scenes so consecutive scenes feel dynamic.',
   '- Express ONE clear idea per scene with concise, readable on-screen text.',
+  '- Set narration per scene to the faithful spoken line taken from the script (matching the script language and meaning), separate from the shorter on-screen headline/subtitle.',
   '- Pick comfortable reading durations (between 1.5s and 6.0s per scene) whose sum equals the requested target length.',
   '- For dark charcoal canvas backgrounds, use rich dark hex colors in background.primary and background.secondary (e.g. #0E121D to #1E2438) and one accent hex.',
 ].join('\n');

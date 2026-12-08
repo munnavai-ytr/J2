@@ -42,6 +42,23 @@ export const TEXT_MODELS: readonly ModelConfigItem[] = [
 
 export const VOICE_MODEL_ID = 'gemini-3.8-flash-tts';
 export const VOICE_FALLBACK_MODEL_ID = 'gemini-3.1-flash-tts-preview';
+export const TRANSCRIBE_MODEL_ID = 'gemini-3.5-transcribe';
+
+export interface TtsVoiceOption {
+  id: string;
+  label: string;
+  tone: string;
+}
+
+export const DEFAULT_TTS_VOICE_ID = 'Kore';
+
+export const TTS_VOICES: readonly TtsVoiceOption[] = [
+  { id: 'Kore', label: 'Kore', tone: 'স্পষ্ট ও ভারসাম্যপূর্ণ' },
+  { id: 'Puck', label: 'Puck', tone: 'প্রাণবন্ত ও উজ্জ্বল' },
+  { id: 'Charon', label: 'Charon', tone: 'গভীর ও শান্ত' },
+  { id: 'Zephyr', label: 'Zephyr', tone: 'কোমল ও সাবলীল' },
+  { id: 'Fenrir', label: 'Fenrir', tone: 'জোরালো ও গম্ভীর' },
+] as const;
 
 export const VOICE_MODELS: readonly ModelConfigItem[] = [
   {
@@ -56,9 +73,18 @@ export const VOICE_MODELS: readonly ModelConfigItem[] = [
   },
 ] as const;
 
+export const TRANSCRIBE_MODELS: readonly ModelConfigItem[] = [
+  {
+    id: 'gemini-3.5-transcribe',
+    name: 'Gemini 3.5 Transcribe',
+    role: 'other',
+  },
+] as const;
+
 export const ALL_CONFIGURED_MODELS: readonly ModelConfigItem[] = [
   ...TEXT_MODELS,
   ...VOICE_MODELS,
+  ...TRANSCRIBE_MODELS,
 ];
 
 /**

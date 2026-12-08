@@ -1,12 +1,16 @@
 import {
+  AudioBufferSource,
   BufferTarget,
+  canEncodeAudio,
   canEncodeVideo,
   Mp4OutputFormat,
   Output,
   Quality,
   VideoSample,
   VideoSampleSource,
+  WebMOutputFormat,
 } from 'mediabunny';
+import { MIX_SAMPLE_RATE, mixProjectAudioBuffer } from './audio-mixer';
 import { canvas2DRenderer } from './renderer/canvas-renderer';
 import { ensureCanvasFontsLoaded } from './renderer/text';
 import type { Canvas2DContext } from './renderer/types';
@@ -14,13 +18,23 @@ import { getExportDimensions, getTotalDuration } from './scene-plan';
 import { STRINGS } from './strings';
 import type {
   AspectRatio,
+  AudioClipRecord,
   ExportCapabilities,
   ExportFormatKind,
   Resolution,
   ScenePlan,
+  SubtitleCue,
+  VoiceMode,
 } from './types';
 
-function pickSupportedWebmMimeType(): string | null {
+export class AudioExportFailedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AudioExportFailedError';
+  }
+}
+
+function pickSupportedWebmMimeType(preferAudio: boolean): string | null {
   if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') {
     return null;
   }
@@ -30,14 +44,21 @@ function pickSupportedWebmMimeType(): string | null {
     return null;
   }
 
-  const candidates = [
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
-  ];
+  const candidates = preferAudio
+    ? [
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=vp9',
+        'video/webm;codecs=vp8',
+        'video/webm',
+      ]
+    : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
 
   for (const mime of candidates) {
-    if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(mime)) {
+    if (
+      typeof MediaRecorder.isTypeSupported === 'function' &&
+      MediaRecorder.isTypeSupported(mime)
+    ) {
       return mime;
     }
   }
@@ -53,6 +74,9 @@ export async function detectExportCapabilities(
       checked: false,
       mp4Supported720p: false,
       mp4Supported1080p: false,
+      aacSupported: false,
+      opusSupported: false,
+      webmWebCodecsSupported: false,
       webmFallbackSupported: false,
       webmMimeType: null,
     };
@@ -60,16 +84,21 @@ export async function detectExportCapabilities(
 
   const hasWebCodecs =
     typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
+  const hasAudioEncoder = typeof AudioEncoder !== 'undefined';
 
   let mp4Supported720p = false;
   let mp4Supported1080p = false;
+  let aacSupported = false;
+  let opusSupported = false;
+  let webmWebCodecsSupported = false;
+
+  const quality = new Quality({ quality: 'high' });
 
   if (hasWebCodecs) {
     const dim720 = getExportDimensions(aspect, '720p');
     const dim1080 = getExportDimensions(aspect, '1080p');
-    const quality = new Quality({ quality: 'high' });
 
-    const [ok720, ok1080] = await Promise.all([
+    const [ok720, ok1080, okVp9, okVp8] = await Promise.all([
       canEncodeVideo('avc', {
         width: dim720.width,
         height: dim720.height,
@@ -82,18 +111,51 @@ export async function detectExportCapabilities(
         frameRate: 30,
         quality,
       }).catch(() => false),
+      canEncodeVideo('vp9', {
+        width: dim720.width,
+        height: dim720.height,
+        frameRate: 30,
+        quality,
+      }).catch(() => false),
+      canEncodeVideo('vp8', {
+        width: dim720.width,
+        height: dim720.height,
+        frameRate: 30,
+        quality,
+      }).catch(() => false),
     ]);
 
     mp4Supported720p = ok720;
     mp4Supported1080p = ok1080;
+
+    if (hasAudioEncoder) {
+      const [okAac, okOpus] = await Promise.all([
+        canEncodeAudio('aac', {
+          numberOfChannels: 1,
+          sampleRate: MIX_SAMPLE_RATE,
+          quality,
+        }).catch(() => false),
+        canEncodeAudio('opus', {
+          numberOfChannels: 1,
+          sampleRate: MIX_SAMPLE_RATE,
+          quality,
+        }).catch(() => false),
+      ]);
+      aacSupported = okAac;
+      opusSupported = okOpus;
+      webmWebCodecsSupported = opusSupported && (okVp9 || okVp8);
+    }
   }
 
-  const webmMimeType = pickSupportedWebmMimeType();
+  const webmMimeType = pickSupportedWebmMimeType(true);
 
   return {
     checked: true,
     mp4Supported720p,
     mp4Supported1080p,
+    aacSupported,
+    opusSupported,
+    webmWebCodecsSupported,
     webmFallbackSupported: webmMimeType !== null,
     webmMimeType,
   };
@@ -119,6 +181,13 @@ export interface RunExportParams {
   resolution: Resolution;
   smartText: boolean;
   subtitles: boolean;
+  subtitleCues?: SubtitleCue[];
+  voiceEnabled: boolean;
+  voiceMode: VoiceMode;
+  voiceClipsBySceneId?: Record<string, AudioClipRecord>;
+  ownVoiceBytes?: ArrayBuffer | null;
+  sfxEnabled: boolean;
+  allowSilentFallback?: boolean;
   capabilities: ExportCapabilities;
   signal: AbortSignal;
   onProgress: (percent: number) => void;
@@ -131,6 +200,7 @@ export type RunExportResult =
       format: ExportFormatKind;
       blob: Blob;
       fileName: string;
+      hasAudio: boolean;
     };
 
 export async function exportScenePlanVideo(
@@ -141,6 +211,13 @@ export async function exportScenePlanVideo(
     resolution,
     smartText,
     subtitles,
+    subtitleCues,
+    voiceEnabled,
+    voiceMode,
+    voiceClipsBySceneId,
+    ownVoiceBytes,
+    sfxEnabled,
+    allowSilentFallback = false,
     capabilities,
     signal,
     onProgress,
@@ -151,24 +228,100 @@ export async function exportScenePlanVideo(
     return { status: 'canceled' };
   }
 
-  const useMp4 =
+  const totalDuration = Math.max(0.5, getTotalDuration(plan));
+  const audioRequested = voiceEnabled || sfxEnabled;
+  let mixedAudioBuffer: AudioBuffer | null = null;
+
+  if (audioRequested && !allowSilentFallback) {
+    try {
+      const mixResult = await mixProjectAudioBuffer({
+        plan,
+        totalDurationSec: totalDuration,
+        voiceEnabled,
+        voiceMode,
+        voiceClipsBySceneId,
+        ownVoiceBytes,
+        sfxEnabled,
+      });
+
+      if (voiceEnabled && mixResult.missingVoiceScenes > 0) {
+        throw new AudioExportFailedError(
+          voiceMode === 'own'
+            ? 'নিজের ভয়েস চালু থাকলেও কোনো রেকর্ডিং বা অডিও ফাইল পাওয়া যায়নি।'
+            : 'ভয়েস চালু থাকলেও সব দৃশ্যের ভয়েস ক্লিপ এখনো তৈরি বা সিঙ্ক করা হয়নি।'
+        );
+      }
+
+      if (!mixResult.buffer) {
+        throw new AudioExportFailedError(
+          'ভয়েস বা সাউন্ড এফেক্ট অডিও তৈরি করা যায়নি।'
+        );
+      }
+      mixedAudioBuffer = mixResult.buffer;
+    } catch (err) {
+      if (err instanceof AudioExportFailedError) {
+        throw err;
+      }
+      throw new AudioExportFailedError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'অডিও মিক্স করা সম্ভব হয়নি।'
+      );
+    }
+  }
+
+  if (signal.aborted) {
+    mixedAudioBuffer = null;
+    return { status: 'canceled' };
+  }
+
+  const useMp4Video =
     resolution === '1080p'
       ? capabilities.mp4Supported1080p
       : capabilities.mp4Supported720p;
 
   const wakeLock = await acquireWakeLock();
   try {
-    if (useMp4) {
-      return await exportMp4WithMediabunny({
+    // 1. H.264 MP4 + optional AAC Audio via Mediabunny WebCodecs
+    if (useMp4Video && (!mixedAudioBuffer || capabilities.aacSupported)) {
+      return await exportWithMediabunny({
+        format: 'mp4',
         plan,
         resolution,
         smartText,
         subtitles,
+        subtitleCues,
+        audioBuffer: mixedAudioBuffer,
         signal,
         onProgress,
       });
     }
 
+    // 2. WebM + Opus Audio via Mediabunny WebCodecs when AAC is unsupported or AVC unsupported
+    if (mixedAudioBuffer && capabilities.webmWebCodecsSupported) {
+      const dim = getExportDimensions(plan.aspect, '720p');
+      const okVp9 = await canEncodeVideo('vp9', {
+        width: dim.width,
+        height: dim.height,
+        frameRate: 30,
+        quality: new Quality({ quality: 'high' }),
+      }).catch(() => false);
+
+      return await exportWithMediabunny({
+        format: 'webm',
+        webmVideoCodec: okVp9 ? 'vp9' : 'vp8',
+        plan,
+        resolution: '720p',
+        smartText,
+        subtitles,
+        subtitleCues,
+        audioBuffer: mixedAudioBuffer,
+        signal,
+        onProgress,
+      });
+    }
+
+    // 3. MediaRecorder WebM fallback (with AudioContext MediaStreamAudioDestinationNode if mixedAudioBuffer exists)
     if (capabilities.webmFallbackSupported && capabilities.webmMimeType) {
       return await exportWebmWithMediaRecorder({
         plan,
@@ -176,13 +329,22 @@ export async function exportScenePlanVideo(
         mimeType: capabilities.webmMimeType,
         smartText,
         subtitles,
+        subtitleCues,
+        audioBuffer: mixedAudioBuffer,
         signal,
         onProgress,
       });
     }
 
+    if (mixedAudioBuffer && !allowSilentFallback) {
+      throw new AudioExportFailedError(
+        'এই ব্রাউজারে অডিও সহ ভিডিও এনকোডিং (AAC বা Opus) সমর্থিত নয়।'
+      );
+    }
+
     throw new Error(STRINGS.export.unsupportedBody);
   } finally {
+    mixedAudioBuffer = null;
     try {
       await wakeLock?.release();
     } catch {
@@ -191,15 +353,32 @@ export async function exportScenePlanVideo(
   }
 }
 
-async function exportMp4WithMediabunny(params: {
+async function exportWithMediabunny(params: {
+  format: ExportFormatKind;
+  webmVideoCodec?: 'vp9' | 'vp8';
   plan: ScenePlan;
   resolution: Resolution;
   smartText: boolean;
   subtitles: boolean;
+  subtitleCues?: SubtitleCue[];
+  audioBuffer: AudioBuffer | null;
   signal: AbortSignal;
   onProgress: (percent: number) => void;
 }): Promise<RunExportResult> {
-  const { plan, resolution, smartText, subtitles, signal, onProgress } = params;
+  const {
+    format,
+    webmVideoCodec = 'vp9',
+    plan,
+    resolution,
+    smartText,
+    subtitles,
+    subtitleCues,
+    signal,
+    onProgress,
+  } = params;
+  let audioBuffer = params.audioBuffer;
+  const hasAudio = audioBuffer !== null;
+
   const { width, height } = getExportDimensions(plan.aspect, resolution);
   const fps = plan.fps || 30;
   const totalDuration = Math.max(0.5, getTotalDuration(plan));
@@ -225,23 +404,39 @@ async function exportMp4WithMediabunny(params: {
 
   const target = new BufferTarget();
   const output = new Output({
-    format: new Mp4OutputFormat(),
+    format: format === 'mp4' ? new Mp4OutputFormat() : new WebMOutputFormat(),
     target,
   });
 
   const videoSource = new VideoSampleSource({
-    codec: 'avc',
+    codec: format === 'mp4' ? 'avc' : webmVideoCodec,
     quality: new Quality({ quality: 'high' }),
     keyFrameInterval: 2,
   });
 
   output.addVideoTrack(videoSource, { frameRate: fps });
+
+  let audioSource: AudioBufferSource | null = null;
+  if (audioBuffer) {
+    audioSource = new AudioBufferSource({
+      codec: format === 'mp4' ? 'aac' : 'opus',
+      quality: new Quality({ quality: 'high' }),
+    });
+    output.addAudioTrack(audioSource);
+  }
+
   await output.start();
 
   const frameDurationSec = 1 / fps;
   const frameDurationUs = Math.round(frameDurationSec * 1_000_000);
 
   try {
+    if (audioSource && audioBuffer) {
+      await audioSource.add(audioBuffer);
+      audioSource.close();
+      audioBuffer = null;
+    }
+
     for (let frameIndex = 0; frameIndex < totalFrames; frameIndex++) {
       if (signal.aborted) {
         await output.cancel().catch(() => {});
@@ -254,6 +449,7 @@ async function exportMp4WithMediabunny(params: {
         height,
         smartText,
         subtitles,
+        subtitleCues,
       });
 
       const frame = new VideoFrame(canvas, {
@@ -263,7 +459,6 @@ async function exportMp4WithMediabunny(params: {
       const sample = new VideoSample(frame);
 
       try {
-        // Awaits Mediabunny encoder queue & muxer backpressure
         await videoSource.add(sample);
       } finally {
         sample.close();
@@ -292,18 +487,21 @@ async function exportMp4WithMediabunny(params: {
     }
 
     onProgress(100);
-    const blob = new Blob([buffer], { type: 'video/mp4' });
+    const mime = format === 'mp4' ? 'video/mp4' : 'video/webm';
+    const blob = new Blob([buffer], { type: mime });
     if (blob.size === 0) {
       throw new Error(STRINGS.export.emptyFileError);
     }
 
     return {
       status: 'done',
-      format: 'mp4',
+      format,
       blob,
-      fileName: `jexra-${resolution}-${Date.now()}.mp4`,
+      fileName: `jexra-${resolution}-${Date.now()}.${format}`,
+      hasAudio,
     };
   } catch (err) {
+    audioBuffer = null;
     await output.cancel().catch(() => {});
     throw err;
   }
@@ -315,11 +513,22 @@ async function exportWebmWithMediaRecorder(params: {
   mimeType: string;
   smartText: boolean;
   subtitles: boolean;
+  subtitleCues?: SubtitleCue[];
+  audioBuffer: AudioBuffer | null;
   signal: AbortSignal;
   onProgress: (percent: number) => void;
 }): Promise<RunExportResult> {
-  const { plan, resolution, mimeType, smartText, subtitles, signal, onProgress } =
-    params;
+  const {
+    plan,
+    resolution,
+    mimeType,
+    smartText,
+    subtitles,
+    subtitleCues,
+    audioBuffer,
+    signal,
+    onProgress,
+  } = params;
   const { width, height } = getExportDimensions(plan.aspect, resolution);
   const fps = plan.fps || 30;
   const totalDuration = Math.max(0.5, getTotalDuration(plan));
@@ -333,6 +542,26 @@ async function exportWebmWithMediaRecorder(params: {
   }
 
   const stream = canvas.captureStream(fps);
+  let audioCtx: AudioContext | null = null;
+  let audioSource: AudioBufferSourceNode | null = null;
+  let hasAudio = false;
+
+  if (audioBuffer) {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (AudioCtx) {
+      audioCtx = new AudioCtx({ sampleRate: audioBuffer.sampleRate });
+      const dest = audioCtx.createMediaStreamDestination();
+      audioSource = audioCtx.createBufferSource();
+      audioSource.buffer = audioBuffer;
+      audioSource.connect(dest);
+      dest.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
+      hasAudio = dest.stream.getAudioTracks().length > 0;
+    }
+  }
+
   const chunks: BlobPart[] = [];
   const recorder = new MediaRecorder(stream, {
     mimeType,
@@ -352,6 +581,15 @@ async function exportWebmWithMediaRecorder(params: {
     const cleanup = () => {
       if (rafId) {
         cancelAnimationFrame(rafId);
+      }
+      try {
+        audioSource?.stop();
+        audioSource?.disconnect();
+      } catch {
+        // ignore
+      }
+      if (audioCtx && audioCtx.state !== 'closed') {
+        audioCtx.close().catch(() => {});
       }
       stream.getTracks().forEach((track) => track.stop());
     };
@@ -398,18 +636,23 @@ async function exportWebmWithMediaRecorder(params: {
         format: 'webm',
         blob,
         fileName: `jexra-${resolution}-${Date.now()}.webm`,
+        hasAudio,
       });
     };
 
-    // Draw initial frame before starting recorder
     canvas2DRenderer.render(ctx, plan, 0, {
       width,
       height,
       smartText,
       subtitles,
+      subtitleCues,
     });
 
     recorder.start(250);
+    if (audioSource && audioCtx) {
+      audioCtx.resume().catch(() => {});
+      audioSource.start(audioCtx.currentTime);
+    }
     const startMs = performance.now();
 
     const tick = (nowMs: number) => {
@@ -422,6 +665,7 @@ async function exportWebmWithMediaRecorder(params: {
           height,
           smartText,
           subtitles,
+          subtitleCues,
         });
         onProgress(99);
         if (recorder.state !== 'inactive') {
@@ -435,6 +679,7 @@ async function exportWebmWithMediaRecorder(params: {
         height,
         smartText,
         subtitles,
+        subtitleCues,
       });
 
       onProgress(

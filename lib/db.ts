@@ -5,17 +5,19 @@ import {
 import { STRINGS } from './strings';
 import type {
   AppSettingsRecord,
+  AudioClipRecord,
   ProjectOptions,
   VideoProject,
 } from './types';
 
 export const JEXRA_DB_NAME = 'jexra_db';
-export const JEXRA_DB_VERSION = 1;
+export const JEXRA_DB_VERSION = 2;
 
 export const STORE_PROJECTS = 'projects';
 export const STORE_KEYSTORE = 'keystore';
 export const STORE_SECRETS = 'secrets';
 export const STORE_SETTINGS = 'settings';
+export const STORE_AUDIO_CLIPS = 'audio_clips';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -47,6 +49,12 @@ export function openJexraDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
         db.createObjectStore(STORE_SETTINGS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_AUDIO_CLIPS)) {
+        const clipsStore = db.createObjectStore(STORE_AUDIO_CLIPS, {
+          keyPath: 'id',
+        });
+        clipsStore.createIndex('projectId', 'projectId', { unique: false });
       }
     };
 
@@ -132,6 +140,39 @@ export async function deleteProject(id: string): Promise<void> {
   const tx = db.transaction(STORE_PROJECTS, 'readwrite');
   const store = tx.objectStore(STORE_PROJECTS);
   await runIdbRequest(store.delete(id));
+  await deleteAudioClipsByProject(id).catch(() => {});
+}
+
+export async function getAudioClip(id: string): Promise<AudioClipRecord | null> {
+  const db = await openJexraDb();
+  const tx = db.transaction(STORE_AUDIO_CLIPS, 'readonly');
+  const store = tx.objectStore(STORE_AUDIO_CLIPS);
+  const clip = await runIdbRequest<AudioClipRecord | undefined>(store.get(id));
+  return clip ?? null;
+}
+
+export async function putAudioClip(record: AudioClipRecord): Promise<AudioClipRecord> {
+  const db = await openJexraDb();
+  const tx = db.transaction(STORE_AUDIO_CLIPS, 'readwrite');
+  const store = tx.objectStore(STORE_AUDIO_CLIPS);
+  await runIdbRequest(store.put(record));
+  return record;
+}
+
+export async function deleteAudioClip(id: string): Promise<void> {
+  const db = await openJexraDb();
+  const tx = db.transaction(STORE_AUDIO_CLIPS, 'readwrite');
+  const store = tx.objectStore(STORE_AUDIO_CLIPS);
+  await runIdbRequest(store.delete(id));
+}
+
+export async function deleteAudioClipsByProject(projectId: string): Promise<void> {
+  const db = await openJexraDb();
+  const tx = db.transaction(STORE_AUDIO_CLIPS, 'readwrite');
+  const store = tx.objectStore(STORE_AUDIO_CLIPS);
+  const index = store.index('projectId');
+  const keys = await runIdbRequest<IDBValidKey[]>(index.getAllKeys(projectId));
+  await Promise.all(keys.map((key) => runIdbRequest(store.delete(key))));
 }
 
 export function createDefaultAppSettings(): AppSettingsRecord {

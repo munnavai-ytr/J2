@@ -63,6 +63,7 @@ export function createDefaultSamplePlan(
         headline: 'শব্দ যখন দৃশ্যে রূপ নেয়',
         subtitle: 'সহজ বাংলা স্ক্রিপ্ট থেকেই তৈরি হোক মোশন গ্রাফিক্স',
       },
+      narration: 'আপনার সহজ বাংলা স্ক্রিপ্ট থেকেই তৈরি হোক আকর্ষণীয় মোশন গ্রাফিক্স ভিডিও।',
       highlightWords: ['দৃশ্যে', 'মোশন'],
       transition: 'fade',
     },
@@ -84,6 +85,7 @@ export function createDefaultSamplePlan(
           'ব্রাউজারেই প্রিভিউ ও রপ্তানি করুন',
         ],
       },
+      narration: 'তিনটি সহজ ধাপে আপনার মূল বার্তা লিখুন, স্টাইল বেছে নিন আর ব্রাউজারেই প্রিভিউ দেখুন।',
       highlightWords: ['স্পষ্টভাবে', 'রপ্তানি'],
       transition: 'slide',
     },
@@ -104,6 +106,7 @@ export function createDefaultSamplePlan(
         metricPrefix: '',
         metricSuffix: ' FPS',
       },
+      narration: 'প্রতি সেকেন্ডে ত্রিশ ফ্রেম গতির মসৃণ অ্যানিমেশন তৈরি হয় সরাসরি ক্যানভাসে।',
       highlightWords: ['৩০', 'মসৃণ'],
       transition: 'zoom',
     },
@@ -121,6 +124,7 @@ export function createDefaultSamplePlan(
         headline: 'ভালো গল্প সবসময় সহজ ও স্পষ্ট ভাষায় মানুষের মনে জায়গা করে নেয়।',
         quoteAuthor: 'নমুনা বার্তা · JEXRA স্টুডিও',
       },
+      narration: 'ভালো গল্প সবসময় সহজ ও স্পষ্ট ভাষায় মানুষের মনে জায়গা করে নেয়।',
       highlightWords: ['সহজ', 'স্পষ্ট'],
       transition: 'wipe',
     },
@@ -142,6 +146,7 @@ export function createDefaultSamplePlan(
           { label: 'মোশন গ্রাফিক্স', value: 92 },
         ],
       },
+      narration: 'সাধারণ লেখার তুলনায় মোশন গ্রাফিক্স দর্শকের মনোযোগ অনেক বেশি ধরে রাখে।',
       highlightWords: ['মনোযোগ'],
       transition: 'slide',
     },
@@ -159,6 +164,7 @@ export function createDefaultSamplePlan(
         headline: 'JEXRA স্টুডিও',
         subtitle: 'এটি একটি ১৫ সেকেন্ডের নমুনা প্রিভিউ',
       },
+      narration: 'এটি ছিল পনেরো সেকেন্ডের একটি নমুনা প্রিভিউ, তৈরি হয়েছে JEXRA স্টুডিওতে।',
       highlightWords: ['JEXRA'],
       transition: 'fade',
     },
@@ -421,12 +427,18 @@ export function validateScenePlan(input: unknown): ScenePlanValidationResult {
           .slice(0, 12)
       : undefined;
 
+    const narration =
+      typeof obj.narration === 'string' && obj.narration.trim().length > 0
+        ? obj.narration.trim().slice(0, 420)
+        : undefined;
+
     return {
       id,
       duration,
       template,
       background,
       texts,
+      narration,
       highlightWords,
       transition,
     };
@@ -747,6 +759,10 @@ function validateStrictSceneItem(
     }
   }
 
+  if (typeof obj.narration === 'string' && CODE_OR_MARKUP_REGEX.test(obj.narration)) {
+    errors.push(`Scene ${index + 1}: narration must contain plain spoken text only.`);
+  }
+
   if (errors.length > 0 || !template || !transition) {
     return { errors };
   }
@@ -754,6 +770,10 @@ function validateStrictSceneItem(
   const dummyWarnings: string[] = [];
   const bg = sanitizeBackground(obj.background, dummyWarnings, index);
   const texts = sanitizeTexts(obj.texts, template, dummyWarnings, index);
+  const narration =
+    typeof obj.narration === 'string' && obj.narration.trim().length > 0
+      ? obj.narration.trim().slice(0, 420)
+      : undefined;
   const id =
     typeof obj.id === 'string' && obj.id.trim().length > 0
       ? obj.id.trim().slice(0, 60)
@@ -767,6 +787,7 @@ function validateStrictSceneItem(
       template,
       background: bg,
       texts,
+      narration,
       highlightWords: filterGroundedHighlights(
         obj.highlightWords,
         texts,
@@ -775,6 +796,15 @@ function validateStrictSceneItem(
       transition,
     },
   };
+}
+
+export function getEffectiveSceneNarration(scene: ScenePlanItem): string {
+  const explicit = scene.narration?.trim();
+  if (explicit) return explicit;
+  const parts = [scene.texts.headline, scene.texts.subtitle]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => v.trim());
+  return parts.join('। ');
 }
 
 export function validateGeneratedScenePlanResponse(

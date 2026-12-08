@@ -55,7 +55,7 @@ function computeSafeFrame(
   const padTop = height * (aspect === '9:16' ? 0.11 : 0.095);
   const padBottom =
     height * (aspect === '9:16' ? 0.11 : 0.095) +
-    (reserveSubtitleBand ? height * 0.07 : 0);
+    (reserveSubtitleBand ? height * 0.11 : 0);
 
   return {
     padX,

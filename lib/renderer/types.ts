@@ -1,4 +1,4 @@
-import type { RenderEngine, ScenePlan } from '@/lib/types';
+import type { RenderEngine, ScenePlan, SubtitleCue } from '@/lib/types';
 
 export type Canvas2DContext =
   | CanvasRenderingContext2D
@@ -9,6 +9,7 @@ export interface RenderOptions {
   height: number;
   smartText?: boolean;
   subtitles?: boolean;
+  subtitleCues?: SubtitleCue[];
 }
 
 export interface VideoRenderer {

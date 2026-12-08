@@ -57,6 +57,7 @@ export interface ScenePlanItem {
   template: SceneTemplate;
   background: SceneBackground;
   texts: SceneTexts;
+  narration?: string;
   highlightWords?: string[];
   transition: SceneTransition;
 }
@@ -76,6 +77,33 @@ export interface ScenePlanValidationResult {
 
 export type PlanSource = 'sample' | 'generated';
 
+export type VoiceMode = 'ai' | 'own';
+
+export interface TranscriptSegment {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface SubtitleCue {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface AudioClipRecord {
+  id: string;
+  kind: 'tts' | 'own';
+  projectId?: string;
+  voiceName?: string;
+  modelUsed?: string;
+  textHash?: string;
+  mimeType: string;
+  bytes: ArrayBuffer;
+  durationSec: number;
+  createdAt: number;
+}
+
 export interface PreviousPlanSnapshot {
   scenePlan: ScenePlan;
   planSource: PlanSource;
@@ -92,6 +120,12 @@ export interface VideoProject {
   planSource?: PlanSource;
   generatedWithModel?: string;
   previousPlanSnapshot?: PreviousPlanSnapshot;
+  voiceMode?: VoiceMode;
+  voiceName?: string;
+  subtitleOffsetSec?: number;
+  ownVoiceClipId?: string;
+  ownVoiceDurationSec?: number;
+  ownVoiceTranscript?: TranscriptSegment[];
   createdAt: number;
   updatedAt: number;
 }
@@ -110,6 +144,22 @@ export interface GenerationProgressState {
   activeModel: string | null;
   isRepair: boolean;
   message?: string;
+}
+
+export interface TtsProgressState {
+  stage: 'idle' | 'generating' | 'waiting_rate_limit' | 'ready' | 'error' | 'canceled';
+  completedClips: number;
+  totalClips: number;
+  activeModel: string | null;
+  message?: string;
+}
+
+export type SfxKind = 'whoosh' | 'pop' | 'click' | 'riser' | 'impact';
+
+export interface SfxEvent {
+  timeSec: number;
+  kind: SfxKind;
+  gain: number;
 }
 
 export interface ScriptFitAssessment {
@@ -144,6 +194,9 @@ export interface ExportCapabilities {
   checked: boolean;
   mp4Supported720p: boolean;
   mp4Supported1080p: boolean;
+  aacSupported: boolean;
+  opusSupported: boolean;
+  webmWebCodecsSupported: boolean;
   webmFallbackSupported: boolean;
   webmMimeType: string | null;
 }
@@ -154,12 +207,18 @@ export type ExportProgressState =
   | { status: 'idle' }
   | { status: 'exporting'; format: ExportFormatKind; progress: number; resolution: Resolution }
   | {
+      status: 'needs_silent_confirm';
+      audioErrorMessage: string;
+      resolution: Resolution;
+    }
+  | {
       status: 'done';
       format: ExportFormatKind;
       blobUrl: string;
       fileName: string;
       byteLength: number;
       resolution: Resolution;
+      hasAudio: boolean;
     }
   | { status: 'canceled' }
   | { status: 'error'; message: string };

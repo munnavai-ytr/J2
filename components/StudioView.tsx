@@ -22,25 +22,32 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { mixProjectAudioBuffer } from '@/lib/audio-mixer';
 import { loadDecryptedApiKey } from '@/lib/crypto';
+import { deleteAudioClip, getAudioClip } from '@/lib/db';
 import { detectExportCapabilities } from '@/lib/export-video';
 import {
   generateScenePlanWithGemini,
   regenerateSingleSceneWithGemini,
 } from '@/lib/gemini-scene-generator';
+import { getCachedTtsClipsForScenes } from '@/lib/gemini-tts';
+import { DEFAULT_TTS_VOICE_ID } from '@/lib/models';
 import { canvas2DRenderer } from '@/lib/renderer/canvas-renderer';
 import { ensureCanvasFontsLoaded } from '@/lib/renderer/text';
 import {
   adaptSceneTemplate,
   createDefaultSamplePlan,
+  getEffectiveSceneNarration,
   getExportDimensions,
   getSceneTimeRanges,
   getTotalDuration,
   validateScenePlan,
 } from '@/lib/scene-plan';
 import { STRINGS } from '@/lib/strings';
+import { buildSubtitleCues } from '@/lib/subtitles';
 import type {
   AppSettingsRecord,
+  AudioClipRecord,
   ExportCapabilities,
   GenerationProgressState,
   ProjectOptions,
@@ -48,13 +55,16 @@ import type {
   ScenePlan,
   ScenePlanItem,
   SceneTemplate,
+  TranscriptSegment,
   VideoProject,
   VideoStyle,
+  VoiceMode,
 } from '@/lib/types';
 import ConfirmDialog from './ConfirmDialog';
 import ExportModal from './ExportModal';
 import GenerationStatusCard from './GenerationStatusCard';
 import OptionsPanel from './OptionsPanel';
+import StudioAudioPanel from './StudioAudioPanel';
 
 interface StudioViewProps {
   project: VideoProject | null;
@@ -121,6 +131,31 @@ export default function StudioView({
   const [editBars, setEditBars] = useState<SceneBarDatum[]>([]);
   const [editHighlightWords, setEditHighlightWords] = useState('');
   const [editDuration, setEditDuration] = useState('2.5');
+  const [editNarration, setEditNarration] = useState('');
+
+  // Draft fallback audio metadata when previewing without a saved project
+  const [draftVoiceMode, setDraftVoiceMode] = useState<VoiceMode>('ai');
+  const [draftVoiceName, setDraftVoiceName] = useState<string>(
+    DEFAULT_TTS_VOICE_ID
+  );
+  const [draftSubtitleOffsetSec, setDraftSubtitleOffsetSec] = useState(0);
+  const [draftOwnVoiceClipId, setDraftOwnVoiceClipId] = useState<
+    string | undefined
+  >(undefined);
+  const [draftOwnVoiceDurationSec, setDraftOwnVoiceDurationSec] = useState<
+    number | undefined
+  >(undefined);
+  const [draftOwnVoiceTranscript, setDraftOwnVoiceTranscript] = useState<
+    TranscriptSegment[] | undefined
+  >(undefined);
+
+  // Cached IndexedDB audio clips & own-voice bytes
+  const [voiceClipsBySceneId, setVoiceClipsBySceneId] = useState<
+    Record<string, AudioClipRecord>
+  >({});
+  const [missingVoiceSceneIds, setMissingVoiceSceneIds] = useState<string[]>([]);
+  const [ownVoiceBytes, setOwnVoiceBytes] = useState<ArrayBuffer | null>(null);
+  const [audioSyncNonce, setAudioSyncNonce] = useState(0);
 
   // Gemini generation / regeneration state
   const [aiProgress, setAiProgress] = useState<GenerationProgressState>({
@@ -139,10 +174,33 @@ export default function StudioView({
   const currentTimeRef = useRef(0);
   const isPlayingRef = useRef(false);
 
+  // Shared Web Audio clock playback refs
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const playbackSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const activeMixedAudioRef = useRef<AudioBuffer | null>(null);
+  const audioClockAnchorRef = useRef<{
+    audioStartCtxTime: number;
+    videoStartOffsetSec: number;
+  } | null>(null);
+
   const activeOptions = project ? project.options : draftOptions;
   const rawPlan = project?.scenePlan ?? draftScenePlan;
   const isSamplePlan = project?.planSource !== 'generated';
   const isAiBusy = isRegeneratingAll || regeneratingSceneId !== null;
+
+  const voiceMode: VoiceMode = project?.voiceMode ?? draftVoiceMode;
+  const voiceName: string = project?.voiceName ?? draftVoiceName;
+  const subtitleOffsetSec: number =
+    project?.subtitleOffsetSec ?? draftSubtitleOffsetSec;
+  const ownVoiceClipId: string | undefined = project
+    ? project.ownVoiceClipId
+    : draftOwnVoiceClipId;
+  const ownVoiceDurationSec: number | undefined = project
+    ? project.ownVoiceDurationSec
+    : draftOwnVoiceDurationSec;
+  const ownVoiceTranscript: TranscriptSegment[] | undefined = project
+    ? project.ownVoiceTranscript
+    : draftOwnVoiceTranscript;
 
   const validated = useMemo(() => {
     const merged: ScenePlan = {
@@ -167,6 +225,49 @@ export default function StudioView({
     [activePlan.aspect]
   );
 
+  const clipDurationsBySceneId = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [sceneId, clip] of Object.entries(voiceClipsBySceneId)) {
+      map[sceneId] = clip.durationSec;
+    }
+    return map;
+  }, [voiceClipsBySceneId]);
+
+  const subtitleCues = useMemo(
+    () =>
+      buildSubtitleCues({
+        plan: activePlan,
+        voiceEnabled: activeOptions.voice,
+        voiceMode,
+        clipDurationsBySceneId,
+        ownVoiceTranscript,
+        subtitleOffsetSec,
+      }),
+    [
+      activePlan,
+      activeOptions.voice,
+      voiceMode,
+      clipDurationsBySceneId,
+      ownVoiceTranscript,
+      subtitleOffsetSec,
+    ]
+  );
+
+  const stopAudioPlayback = useCallback(() => {
+    if (playbackSourceRef.current) {
+      try {
+        playbackSourceRef.current.onended = null;
+        playbackSourceRef.current.stop();
+        playbackSourceRef.current.disconnect();
+      } catch {
+        // ignore already stopped
+      }
+      playbackSourceRef.current = null;
+    }
+    audioClockAnchorRef.current = null;
+    activeMixedAudioRef.current = null;
+  }, []);
+
   useEffect(() => {
     currentTimeRef.current = currentTime;
   }, [currentTime]);
@@ -178,8 +279,12 @@ export default function StudioView({
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
+      stopAudioPlayback();
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+      }
     };
-  }, []);
+  }, [stopAudioPlayback]);
 
   useEffect(() => {
     let active = true;
@@ -201,7 +306,47 @@ export default function StudioView({
     };
   }, [activePlan.aspect]);
 
-  // Draw deterministic frame whenever time, plan, options, or font readiness changes
+  // Load cached AI TTS clips for current scenes + selected voice
+  useEffect(() => {
+    let active = true;
+    getCachedTtsClipsForScenes(activePlan.scenes, voiceName)
+      .then((res) => {
+        if (!active) return;
+        setVoiceClipsBySceneId(res.clipsBySceneId);
+        setMissingVoiceSceneIds(res.missingSceneIds);
+      })
+      .catch(() => {
+        if (!active) return;
+        setVoiceClipsBySceneId({});
+      });
+    return () => {
+      active = false;
+    };
+  }, [activePlan.scenes, voiceName, audioSyncNonce]);
+
+  // Load own-voice audio bytes from IndexedDB when clip id changes
+  useEffect(() => {
+    if (!ownVoiceClipId) {
+      return;
+    }
+    let active = true;
+    getAudioClip(ownVoiceClipId)
+      .then((clip) => {
+        if (!active) return;
+        setOwnVoiceBytes(clip?.bytes ?? null);
+      })
+      .catch(() => {
+        if (!active) return;
+        setOwnVoiceBytes(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [ownVoiceClipId]);
+
+  const resolvedOwnVoiceBytes = ownVoiceClipId ? ownVoiceBytes : null;
+
+  // Draw deterministic frame whenever time, plan, options, subtitles, or font readiness changes
   const drawFrameAt = useCallback(
     (timeSec: number) => {
       const canvas = canvasRef.current;
@@ -214,6 +359,7 @@ export default function StudioView({
         height: previewDims.height,
         smartText: activeOptions.smartText,
         subtitles: activeOptions.subtitles,
+        subtitleCues,
       });
     },
     [
@@ -222,6 +368,7 @@ export default function StudioView({
       previewDims.height,
       activeOptions.smartText,
       activeOptions.subtitles,
+      subtitleCues,
     ]
   );
 
@@ -231,7 +378,7 @@ export default function StudioView({
     drawFrameAt(effectiveTime);
   }, [drawFrameAt, effectiveTime, fontsReady]);
 
-  // Deterministic playback RAF loop
+  // Shared timeline playback RAF loop (audio clock drives preview when active)
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
@@ -239,16 +386,28 @@ export default function StudioView({
 
     const tick = (nowMs: number) => {
       if (!isPlayingRef.current) return;
-      if (lastTimestamp === null) {
-        lastTimestamp = nowMs;
-      }
-      const deltaSec = Math.min(0.1, (nowMs - lastTimestamp) / 1000);
-      lastTimestamp = nowMs;
 
-      const nextTime = currentTimeRef.current + deltaSec;
+      let nextTime: number;
+      const anchor = audioClockAnchorRef.current;
+      const audioCtx = audioCtxRef.current;
+
+      if (anchor && audioCtx && audioCtx.state === 'running') {
+        nextTime =
+          anchor.videoStartOffsetSec +
+          Math.max(0, audioCtx.currentTime - anchor.audioStartCtxTime);
+      } else {
+        if (lastTimestamp === null) {
+          lastTimestamp = nowMs;
+        }
+        const deltaSec = Math.min(0.1, (nowMs - lastTimestamp) / 1000);
+        lastTimestamp = nowMs;
+        nextTime = currentTimeRef.current + deltaSec;
+      }
+
       if (nextTime >= totalDuration) {
         currentTimeRef.current = totalDuration;
         setCurrentTime(totalDuration);
+        stopAudioPlayback();
         setIsPlaying(false);
         return;
       }
@@ -262,7 +421,7 @@ export default function StudioView({
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [isPlaying, totalDuration]);
+  }, [isPlaying, totalDuration, stopAudioPlayback]);
 
   useEffect(() => {
     if (!mobileSheetOpen) return;
@@ -275,19 +434,72 @@ export default function StudioView({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileSheetOpen]);
 
-  const handleTogglePlay = () => {
+  const handleTogglePlay = async () => {
     if (isPlaying) {
+      stopAudioPlayback();
       setIsPlaying(false);
       return;
     }
-    if (currentTime >= totalDuration - 0.03) {
+
+    const startOffset =
+      currentTime >= totalDuration - 0.03 ? 0 : Math.max(0, currentTime);
+    if (startOffset === 0) {
       currentTimeRef.current = 0;
       setCurrentTime(0);
     }
+
+    stopAudioPlayback();
+
+    const needsAudio = activeOptions.voice || activeOptions.soundEffects;
+    if (needsAudio) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+
+      if (AudioCtx) {
+        if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+          audioCtxRef.current = new AudioCtx();
+        }
+        const ctx = audioCtxRef.current;
+        await ctx.resume().catch(() => {});
+
+        try {
+          const mixed = await mixProjectAudioBuffer({
+            plan: activePlan,
+            totalDurationSec: totalDuration,
+            voiceEnabled: activeOptions.voice,
+            voiceMode,
+            voiceClipsBySceneId,
+            ownVoiceBytes: resolvedOwnVoiceBytes,
+            sfxEnabled: activeOptions.soundEffects,
+          });
+
+          if (mixed.buffer && startOffset < mixed.buffer.duration - 0.02) {
+            const source = ctx.createBufferSource();
+            source.buffer = mixed.buffer;
+            source.connect(ctx.destination);
+            const startCtxTime = ctx.currentTime + 0.015;
+            source.start(startCtxTime, startOffset);
+
+            playbackSourceRef.current = source;
+            activeMixedAudioRef.current = mixed.buffer;
+            audioClockAnchorRef.current = {
+              audioStartCtxTime: startCtxTime,
+              videoStartOffsetSec: startOffset,
+            };
+          }
+        } catch {
+          // Graceful fallback to visual clock if audio mixing cannot start
+        }
+      }
+    }
+
     setIsPlaying(true);
   };
 
   const handleSeek = (value: number) => {
+    stopAudioPlayback();
     setIsPlaying(false);
     const clamped = Math.min(Math.max(0, value), totalDuration);
     currentTimeRef.current = clamped;
@@ -295,6 +507,7 @@ export default function StudioView({
   };
 
   const handleJumpToScene = (startTime: number) => {
+    stopAudioPlayback();
     setIsPlaying(false);
     currentTimeRef.current = startTime;
     setCurrentTime(startTime);
@@ -316,6 +529,7 @@ export default function StudioView({
     );
     setEditHighlightWords((scene.highlightWords ?? []).join(', '));
     setEditDuration(String(scene.duration));
+    setEditNarration(getEffectiveSceneNarration(scene));
   };
 
   const openSceneEditor = (scene: ScenePlanItem) => {
@@ -342,6 +556,7 @@ export default function StudioView({
     const updatedScene: ScenePlanItem = {
       ...scene,
       duration: safeDuration,
+      narration: editNarration.trim() || undefined,
       highlightWords:
         parsedHighlights.length > 0 ? parsedHighlights : undefined,
       texts: {
@@ -625,6 +840,178 @@ export default function StudioView({
     }
   };
 
+  const handleVoiceModeChange = async (nextMode: VoiceMode) => {
+    stopAudioPlayback();
+    setIsPlaying(false);
+    if (project) {
+      await onUpdateProject((current) => ({
+        ...current,
+        voiceMode: nextMode,
+      }));
+    } else {
+      setDraftVoiceMode(nextMode);
+    }
+  };
+
+  const handleVoiceNameChange = async (nextVoice: string) => {
+    stopAudioPlayback();
+    setIsPlaying(false);
+    if (project) {
+      await onUpdateProject((current) => ({
+        ...current,
+        voiceName: nextVoice,
+      }));
+    } else {
+      setDraftVoiceName(nextVoice);
+    }
+  };
+
+  const handleSubtitleOffsetChange = async (offsetSec: number) => {
+    const clamped = Math.round(Math.max(-2.5, Math.min(2.5, offsetSec)) * 10) / 10;
+    if (project) {
+      await onUpdateProject((current) => ({
+        ...current,
+        subtitleOffsetSec: clamped,
+      }));
+    } else {
+      setDraftSubtitleOffsetSec(clamped);
+    }
+  };
+
+  const handleApplyGeneratedVoices = async (payload: {
+    clipsBySceneId: Record<string, AudioClipRecord>;
+    updatedDurationsBySceneId: Record<string, number>;
+  }) => {
+    stopAudioPlayback();
+    setIsPlaying(false);
+    setVoiceClipsBySceneId(payload.clipsBySceneId);
+    setMissingVoiceSceneIds([]);
+    setAudioSyncNonce((n) => n + 1);
+
+    const nextPlan: ScenePlan = {
+      ...activePlan,
+      scenes: activePlan.scenes.map((scene) => ({
+        ...scene,
+        duration:
+          payload.updatedDurationsBySceneId[scene.id] ?? scene.duration,
+      })),
+    };
+    const { plan: sanitized } = validateScenePlan(nextPlan);
+    await onScenePlanChange(sanitized);
+  };
+
+  const handleSaveOwnVoice = async (payload: {
+    clip: AudioClipRecord;
+    transcript?: TranscriptSegment[];
+  }) => {
+    stopAudioPlayback();
+    setIsPlaying(false);
+    setOwnVoiceBytes(payload.clip.bytes);
+    if (project) {
+      await onUpdateProject((current) => ({
+        ...current,
+        voiceMode: 'own',
+        ownVoiceClipId: payload.clip.id,
+        ownVoiceDurationSec: payload.clip.durationSec,
+        ownVoiceTranscript: payload.transcript,
+      }));
+    } else {
+      setDraftVoiceMode('own');
+      setDraftOwnVoiceClipId(payload.clip.id);
+      setDraftOwnVoiceDurationSec(payload.clip.durationSec);
+      setDraftOwnVoiceTranscript(payload.transcript);
+    }
+  };
+
+  const handleDeleteOwnVoice = async () => {
+    stopAudioPlayback();
+    setIsPlaying(false);
+    if (ownVoiceClipId) {
+      await deleteAudioClip(ownVoiceClipId).catch(() => {});
+    }
+    setOwnVoiceBytes(null);
+    if (project) {
+      await onUpdateProject((current) => ({
+        ...current,
+        ownVoiceClipId: undefined,
+        ownVoiceDurationSec: undefined,
+        ownVoiceTranscript: undefined,
+      }));
+    } else {
+      setDraftOwnVoiceClipId(undefined);
+      setDraftOwnVoiceDurationSec(undefined);
+      setDraftOwnVoiceTranscript(undefined);
+    }
+  };
+
+  const handleApplyOwnVoiceTiming = async (payload: {
+    durationsBySceneId: Record<string, number>;
+    narrationBySceneId?: Record<string, string>;
+    transcript?: TranscriptSegment[];
+  }) => {
+    stopAudioPlayback();
+    setIsPlaying(false);
+    const nextPlan: ScenePlan = {
+      ...activePlan,
+      scenes: activePlan.scenes.map((scene) => ({
+        ...scene,
+        duration: payload.durationsBySceneId[scene.id] ?? scene.duration,
+        narration:
+          payload.narrationBySceneId?.[scene.id] !== undefined
+            ? payload.narrationBySceneId[scene.id]
+            : scene.narration,
+      })),
+    };
+    const { plan: sanitized } = validateScenePlan(nextPlan);
+
+    if (project) {
+      await onUpdateProject((current) => ({
+        ...current,
+        scenePlan: sanitized,
+        ownVoiceTranscript:
+          payload.transcript !== undefined
+            ? payload.transcript
+            : current.ownVoiceTranscript,
+      }));
+    } else {
+      await onScenePlanChange(sanitized);
+      if (payload.transcript !== undefined) {
+        setDraftOwnVoiceTranscript(payload.transcript);
+      }
+    }
+  };
+
+  const handleAdjustSceneDuration = async (
+    sceneId: string,
+    deltaSec: number
+  ) => {
+    stopAudioPlayback();
+    setIsPlaying(false);
+    const nextPlan: ScenePlan = {
+      ...activePlan,
+      scenes: activePlan.scenes.map((scene) =>
+        scene.id === sceneId
+          ? {
+              ...scene,
+              duration:
+                Math.round(
+                  Math.max(0.8, Math.min(30, scene.duration + deltaSec)) * 10
+                ) / 10,
+            }
+          : scene
+      ),
+    };
+    const { plan: sanitized } = validateScenePlan(nextPlan);
+    await onScenePlanChange(sanitized);
+  };
+
+  const totalNarrationCount = useMemo(
+    () =>
+      activePlan.scenes.filter((s) => getEffectiveSceneNarration(s).length > 0)
+        .length,
+    [activePlan.scenes]
+  );
+
   const activeSceneIndex = useMemo(() => {
     for (let i = 0; i < sceneRanges.length; i++) {
       if (
@@ -705,6 +1092,7 @@ export default function StudioView({
           <button
             type="button"
             onClick={() => {
+              stopAudioPlayback();
               setIsPlaying(false);
               setExportModalOpen(true);
             }}
@@ -889,7 +1277,7 @@ export default function StudioView({
               <div className="mt-4 flex items-center gap-3 border-t border-white/[0.07] pt-3.5">
                 <button
                   type="button"
-                  onClick={handleTogglePlay}
+                  onClick={() => void handleTogglePlay()}
                   aria-label={
                     isPlaying ? STRINGS.studio.pause : STRINGS.studio.play
                   }
@@ -941,6 +1329,40 @@ export default function StudioView({
               </span>
             </button>
           </div>
+
+          {/* Voice, Sound Effects & Subtitles Audio Sync Panel */}
+          <StudioAudioPanel
+            projectId={project?.id ?? 'sample_draft'}
+            plan={activePlan}
+            totalDurationSec={totalDuration}
+            settings={settings}
+            voiceEnabled={activeOptions.voice}
+            sfxEnabled={activeOptions.soundEffects}
+            subtitlesEnabled={activeOptions.subtitles}
+            voiceMode={voiceMode}
+            voiceName={voiceName}
+            subtitleOffsetSec={subtitleOffsetSec}
+            ownVoiceClipId={ownVoiceClipId}
+            ownVoiceDurationSec={ownVoiceDurationSec}
+            ownVoiceTranscript={ownVoiceTranscript}
+            ownVoiceBytes={resolvedOwnVoiceBytes}
+            cachedClipCount={Object.keys(voiceClipsBySceneId).length}
+            missingVoiceCount={missingVoiceSceneIds.length}
+            totalNarrationCount={totalNarrationCount}
+            onStopPlayback={() => {
+              stopAudioPlayback();
+              setIsPlaying(false);
+            }}
+            onVoiceModeChange={handleVoiceModeChange}
+            onVoiceNameChange={handleVoiceNameChange}
+            onSubtitleOffsetChange={handleSubtitleOffsetChange}
+            onApplyGeneratedVoices={handleApplyGeneratedVoices}
+            onSaveOwnVoice={handleSaveOwnVoice}
+            onDeleteOwnVoice={handleDeleteOwnVoice}
+            onApplyOwnVoiceTiming={handleApplyOwnVoiceTiming}
+            onAdjustSceneDuration={handleAdjustSceneDuration}
+            onOpenSettings={onOpenSettings}
+          />
 
           {/* Interactive Scene List & Editor */}
           <section aria-labelledby="studio-scenes-heading">
@@ -1306,6 +1728,22 @@ export default function StudioView({
                           ) : null}
                         </div>
 
+                        <div>
+                          <label className="mb-1.5 block text-xs font-medium text-[#A1A7B8]">
+                            {STRINGS.studio.narrationLabel}
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={editNarration}
+                            placeholder={STRINGS.studio.narrationPlaceholder}
+                            onChange={(e) => setEditNarration(e.target.value)}
+                            className="w-full rounded-xl border border-white/[0.08] bg-[#141721] p-3 text-sm text-[#F3F4F8] focus:border-[#6D6AF6]/70 focus:outline-none"
+                          />
+                          <p className="mt-1 text-[11px] text-[#6F7689]">
+                            {STRINGS.studio.narrationChangeHint}
+                          </p>
+                        </div>
+
                         <div className="flex flex-wrap items-end justify-between gap-3">
                           <div className="w-40">
                             <label className="mb-1.5 block text-xs font-medium text-[#A1A7B8]">
@@ -1474,6 +1912,12 @@ export default function StudioView({
         initialResolution={activeOptions.resolution}
         smartText={activeOptions.smartText}
         subtitles={activeOptions.subtitles}
+        subtitleCues={subtitleCues}
+        voiceEnabled={activeOptions.voice}
+        voiceMode={voiceMode}
+        voiceClipsBySceneId={voiceClipsBySceneId}
+        ownVoiceBytes={resolvedOwnVoiceBytes}
+        sfxEnabled={activeOptions.soundEffects}
         capabilities={capabilities}
         onCapabilitiesResolved={setCapabilities}
         onClose={() => setExportModalOpen(false)}

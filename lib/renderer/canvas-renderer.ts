@@ -1,7 +1,9 @@
 import { getSceneTimeRanges, getTotalDuration } from '@/lib/scene-plan';
+import { getSubtitleTextAtTime } from '@/lib/subtitles';
 import type { ScenePlan } from '@/lib/types';
 import { easeInOutCubic } from './styles';
 import { renderSingleScene } from './templates';
+import { resolveCanvasFontStacks, wrapTextToLines } from './text';
 import type { Canvas2DContext, RenderOptions, VideoRenderer } from './types';
 
 type ScratchBuffer = {
@@ -23,6 +25,62 @@ function createScratchCanvas(width: number, height: number): ScratchBuffer | nul
     if (ctx) return { canvas, ctx };
   }
   return null;
+}
+
+function drawSubtitleOverlay(
+  ctx: Canvas2DContext,
+  text: string,
+  width: number,
+  height: number,
+  aspect: ScenePlan['aspect']
+): void {
+  const clean = text.trim();
+  if (!clean) return;
+
+  const minDim = Math.min(width, height);
+  const stacks = resolveCanvasFontStacks();
+  const fontSize = Math.max(15, Math.round(minDim * (aspect === '16:9' ? 0.036 : 0.038)));
+  const lineHeight = Math.round(fontSize * 1.35);
+  const safeMaxWidth = width * (aspect === '16:9' ? 0.72 : 0.82);
+
+  ctx.save();
+  ctx.font = `600 ${fontSize}px ${stacks.sans}`;
+  const lines = wrapTextToLines(ctx, clean, safeMaxWidth).slice(0, 2);
+  if (lines.length === 0) {
+    ctx.restore();
+    return;
+  }
+
+  let widestLine = 0;
+  for (const line of lines) {
+    widestLine = Math.max(widestLine, ctx.measureText(line).width);
+  }
+
+  const padX = Math.max(12, Math.round(fontSize * 0.72));
+  const padY = Math.max(7, Math.round(fontSize * 0.42));
+  const boxW = Math.min(width * 0.9, widestLine + padX * 2);
+  const boxH = lines.length * lineHeight + padY * 2;
+
+  const bottomMargin = height * (aspect === '9:16' ? 0.055 : 0.045);
+  const boxX = Math.round((width - boxW) / 2);
+  const boxY = Math.round(height - bottomMargin - boxH);
+
+  ctx.fillStyle = 'rgba(10, 12, 18, 0.8)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = Math.max(1, minDim * 0.002);
+  ctx.beginPath();
+  ctx.roundRect(boxX, boxY, boxW, boxH, Math.max(10, fontSize * 0.45));
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#F3F4F8';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  const startY = boxY + padY + fontSize * 0.88;
+  for (let i = 0; i < lines.length; i += 1) {
+    ctx.fillText(lines[i], width / 2, startY + i * lineHeight);
+  }
+  ctx.restore();
 }
 
 export class Canvas2DRenderer implements VideoRenderer {
@@ -55,7 +113,13 @@ export class Canvas2DRenderer implements VideoRenderer {
     timeSeconds: number,
     options: RenderOptions
   ): void {
-    const { width, height, smartText = true, subtitles = false } = options;
+    const {
+      width,
+      height,
+      smartText = true,
+      subtitles = false,
+      subtitleCues,
+    } = options;
     if (width <= 0 || height <= 0 || plan.scenes.length === 0) {
       return;
     }
@@ -75,11 +139,12 @@ export class Canvas2DRenderer implements VideoRenderer {
     const active = ranges[activeIdx];
     const localTime = Math.max(0, clampedTime - active.startTime);
 
-    // Smooth deterministic transition over the first transitionWindow seconds of incoming scene
     const prevRange = activeIdx > 0 ? ranges[activeIdx - 1] : null;
     const transitionDuration = prevRange
       ? Math.min(0.45, active.scene.duration * 0.35, prevRange.scene.duration * 0.35)
       : 0;
+
+    let renderedWithTransition = false;
 
     if (prevRange && transitionDuration > 0.05 && localTime < transitionDuration) {
       const progress = easeInOutCubic(localTime / transitionDuration);
@@ -124,10 +189,7 @@ export class Canvas2DRenderer implements VideoRenderer {
           const offset = Math.round(width * (1 - progress));
           ctx.drawImage(prevBuf.canvas, -Math.round(width * 0.25 * progress), 0);
           ctx.drawImage(nextBuf.canvas, offset, 0);
-          return;
-        }
-
-        if (transition === 'zoom') {
+        } else if (transition === 'zoom') {
           ctx.save();
           ctx.globalAlpha = 1 - progress;
           const outScale = 1 + 0.08 * progress;
@@ -143,10 +205,7 @@ export class Canvas2DRenderer implements VideoRenderer {
           ctx.scale(inScale, inScale);
           ctx.drawImage(nextBuf.canvas, -width / 2, -height / 2);
           ctx.restore();
-          return;
-        }
-
-        if (transition === 'wipe') {
+        } else if (transition === 'wipe') {
           ctx.drawImage(prevBuf.canvas, 0, 0);
           ctx.save();
           ctx.beginPath();
@@ -154,33 +213,40 @@ export class Canvas2DRenderer implements VideoRenderer {
           ctx.clip();
           ctx.drawImage(nextBuf.canvas, 0, 0);
           ctx.restore();
-          return;
+        } else {
+          ctx.drawImage(prevBuf.canvas, 0, 0);
+          ctx.save();
+          ctx.globalAlpha = progress;
+          ctx.drawImage(nextBuf.canvas, 0, 0);
+          ctx.restore();
         }
-
-        // Default: 'fade'
-        ctx.drawImage(prevBuf.canvas, 0, 0);
-        ctx.save();
-        ctx.globalAlpha = progress;
-        ctx.drawImage(nextBuf.canvas, 0, 0);
-        ctx.restore();
-        return;
+        renderedWithTransition = true;
       }
     }
 
-    ctx.clearRect(0, 0, width, height);
-    renderSingleScene({
-      ctx,
-      scene: active.scene,
-      sceneIndex: active.index,
-      style: plan.style,
-      aspect: plan.aspect,
-      width,
-      height,
-      localTime,
-      globalTime: clampedTime,
-      smartText,
-      subtitles,
-    });
+    if (!renderedWithTransition) {
+      ctx.clearRect(0, 0, width, height);
+      renderSingleScene({
+        ctx,
+        scene: active.scene,
+        sceneIndex: active.index,
+        style: plan.style,
+        aspect: plan.aspect,
+        width,
+        height,
+        localTime,
+        globalTime: clampedTime,
+        smartText,
+        subtitles,
+      });
+    }
+
+    if (subtitles) {
+      const cueText = getSubtitleTextAtTime(subtitleCues, clampedTime);
+      if (cueText) {
+        drawSubtitleOverlay(ctx, cueText, width, height, plan.aspect);
+      }
+    }
   }
 }
 
