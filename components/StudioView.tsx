@@ -41,6 +41,7 @@ import {
   getExportDimensions,
   getSceneTimeRanges,
   getTotalDuration,
+  remixScenePlanLocally,
   validateScenePlan,
 } from '@/lib/scene-plan';
 import { STRINGS } from '@/lib/strings';
@@ -51,6 +52,7 @@ import type {
   ExportCapabilities,
   GenerationProgressState,
   ProjectOptions,
+  ReferenceStyleProfile,
   SceneBarDatum,
   ScenePlan,
   ScenePlanItem,
@@ -64,6 +66,7 @@ import ConfirmDialog from './ConfirmDialog';
 import ExportModal from './ExportModal';
 import GenerationStatusCard from './GenerationStatusCard';
 import OptionsPanel from './OptionsPanel';
+import ReferenceStyleModal from './ReferenceStyleModal';
 import StudioAudioPanel from './StudioAudioPanel';
 
 interface StudioViewProps {
@@ -71,6 +74,10 @@ interface StudioViewProps {
   settings: AppSettingsRecord;
   draftOptions: ProjectOptions;
   draftScenePlan: ScenePlan;
+  draftReferenceStyle?: ReferenceStyleProfile;
+  onDraftReferenceStyleChange?: (
+    nextStyle: ReferenceStyleProfile | undefined
+  ) => void;
   justCreatedNotice: boolean;
   onOptionsChange: (nextOptions: ProjectOptions) => Promise<void>;
   onScenePlanChange: (nextPlan: ScenePlan) => Promise<void>;
@@ -102,6 +109,8 @@ export default function StudioView({
   settings,
   draftOptions,
   draftScenePlan,
+  draftReferenceStyle,
+  onDraftReferenceStyleChange,
   justCreatedNotice,
   onOptionsChange,
   onScenePlanChange,
@@ -111,10 +120,15 @@ export default function StudioView({
 }: StudioViewProps) {
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [refStyleModalOpen, setRefStyleModalOpen] = useState(false);
   const [regenerateDialogOpen, setRegenerateDialogOpen] = useState(false);
   const [capabilities, setCapabilities] = useState<ExportCapabilities | null>(
     null
   );
+
+  const [remixStep, setRemixStep] = useState(0);
+  const [remixNoticeVisible, setRemixNoticeVisible] = useState(false);
+  const remixTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -185,6 +199,9 @@ export default function StudioView({
 
   const activeOptions = project ? project.options : draftOptions;
   const rawPlan = project?.scenePlan ?? draftScenePlan;
+  const activeReferenceStyle = project
+    ? project.referenceStyle
+    : draftReferenceStyle;
   const isSamplePlan = project?.planSource !== 'generated';
   const isAiBusy = isRegeneratingAll || regeneratingSceneId !== null;
 
@@ -207,9 +224,15 @@ export default function StudioView({
       ...rawPlan,
       aspect: activeOptions.aspectRatio,
       style: activeOptions.style,
+      styleProfile: activeReferenceStyle ?? rawPlan.styleProfile,
     };
     return validateScenePlan(merged);
-  }, [rawPlan, activeOptions.aspectRatio, activeOptions.style]);
+  }, [
+    rawPlan,
+    activeOptions.aspectRatio,
+    activeOptions.style,
+    activeReferenceStyle,
+  ]);
 
   const activePlan = validated.plan;
   const sceneRanges = useMemo(
@@ -278,6 +301,7 @@ export default function StudioView({
 
   useEffect(() => {
     return () => {
+      if (remixTimerRef.current) clearTimeout(remixTimerRef.current);
       abortControllerRef.current?.abort();
       stopAudioPlayback();
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
@@ -665,6 +689,74 @@ export default function StudioView({
     await onOptionsChange(nextOptions);
   };
 
+  const handleOneTapRemix = async () => {
+    const nextStep = remixStep + 1;
+    setRemixStep(nextStep);
+    const remixed = remixScenePlanLocally(activePlan, nextStep);
+    await onScenePlanChange(remixed);
+    setRemixNoticeVisible(true);
+    if (remixTimerRef.current) clearTimeout(remixTimerRef.current);
+    remixTimerRef.current = setTimeout(() => {
+      setRemixNoticeVisible(false);
+    }, 3200);
+  };
+
+  const handleApplyReferenceStyle = async (profile: ReferenceStyleProfile) => {
+    if (project) {
+      await onUpdateProject((current) => ({
+        ...current,
+        referenceStyle: profile,
+        options: {
+          ...current.options,
+          style: profile.mappedStyle,
+        },
+        scenePlan: current.scenePlan
+          ? {
+              ...current.scenePlan,
+              style: profile.mappedStyle,
+              styleProfile: profile,
+            }
+          : {
+              ...activePlan,
+              style: profile.mappedStyle,
+              styleProfile: profile,
+            },
+      }));
+    } else {
+      onDraftReferenceStyleChange?.(profile);
+      await onOptionsChange({
+        ...activeOptions,
+        style: profile.mappedStyle,
+      });
+      await onScenePlanChange({
+        ...activePlan,
+        style: profile.mappedStyle,
+        styleProfile: profile,
+      });
+    }
+  };
+
+  const handleRemoveReferenceStyle = async () => {
+    if (project) {
+      await onUpdateProject((current) => ({
+        ...current,
+        referenceStyle: undefined,
+        scenePlan: current.scenePlan
+          ? {
+              ...current.scenePlan,
+              styleProfile: undefined,
+            }
+          : current.scenePlan,
+      }));
+    } else {
+      onDraftReferenceStyleChange?.(undefined);
+      await onScenePlanChange({
+        ...activePlan,
+        styleProfile: undefined,
+      });
+    }
+  };
+
   const handleResetSamplePlan = async () => {
     setIsPlaying(false);
     setEditingSceneId(null);
@@ -722,6 +814,7 @@ export default function StudioView({
         modelAvailability: settings.modelAvailability,
         script: project.script,
         style: activeOptions.style,
+        styleProfile: activeReferenceStyle,
         aspect: activeOptions.aspectRatio,
         length: activeOptions.length,
         smartText: activeOptions.smartText,
@@ -1091,6 +1184,16 @@ export default function StudioView({
 
           <button
             type="button"
+            disabled={isAiBusy}
+            onClick={() => void handleOneTapRemix()}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#6D6AF6]/35 bg-[#6D6AF6]/12 px-3.5 text-xs font-medium text-[#E2E5EE] transition-colors duration-150 hover:bg-[#6D6AF6]/22 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap shrink-0"
+          >
+            <Sparkles className="h-4 w-4 text-[#8A87FA]" aria-hidden="true" />
+            <span>{STRINGS.studio.oneTapRemixBtn}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               stopAudioPlayback();
               setIsPlaying(false);
@@ -1112,6 +1215,16 @@ export default function StudioView({
           </button>
         </div>
       </div>
+
+      {remixNoticeVisible ? (
+        <div
+          role="status"
+          className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200"
+        >
+          <Sparkles className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
+          <span>{STRINGS.studio.remixDoneNotice}</span>
+        </div>
+      ) : null}
 
       {/* Honest Sample vs Generated Notice */}
       {isSamplePlan ? (
@@ -1831,6 +1944,9 @@ export default function StudioView({
             options={activeOptions}
             onChange={(next) => void onOptionsChange(next)}
             supports1080p={capabilities?.mp4Supported1080p ?? null}
+            referenceStyle={activeReferenceStyle}
+            onOpenReferenceStyle={() => setRefStyleModalOpen(true)}
+            onRemoveReferenceStyle={() => void handleRemoveReferenceStyle()}
           />
         </aside>
       </div>
@@ -1888,6 +2004,14 @@ export default function StudioView({
                   options={activeOptions}
                   onChange={(next) => void onOptionsChange(next)}
                   supports1080p={capabilities?.mp4Supported1080p ?? null}
+                  referenceStyle={activeReferenceStyle}
+                  onOpenReferenceStyle={() => {
+                    setMobileSheetOpen(false);
+                    setRefStyleModalOpen(true);
+                  }}
+                  onRemoveReferenceStyle={() =>
+                    void handleRemoveReferenceStyle()
+                  }
                 />
               </div>
             </motion.div>
@@ -1904,6 +2028,16 @@ export default function StudioView({
         tone="accent"
         onConfirm={() => void handleRegenerateAll()}
         onCancel={() => setRegenerateDialogOpen(false)}
+      />
+
+      <ReferenceStyleModal
+        open={refStyleModalOpen}
+        activeStyle={activeReferenceStyle}
+        settings={settings}
+        onApplyStyle={handleApplyReferenceStyle}
+        onRemoveStyle={handleRemoveReferenceStyle}
+        onOpenSettings={onOpenSettings}
+        onClose={() => setRefStyleModalOpen(false)}
       />
 
       <ExportModal

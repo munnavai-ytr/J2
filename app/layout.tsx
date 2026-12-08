@@ -26,6 +26,18 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: 'JEXRA — স্ক্রিপ্ট থেকে মোশন-গ্রাফিক্স ভিডিও',
   description: 'স্ক্রিপ্ট থেকে মোশন-গ্রাফিক্স ভিডিও তৈরির মোবাইল-ফার্স্ট স্টুডিও।',
+  icons: {
+    icon: [
+      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+    ],
+    apple: '/apple-touch-icon.png',
+  },
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'JEXRA',
+  },
   openGraph: {
     title: 'JEXRA — স্ক্রিপ্ট থেকে মোশন-গ্রাফিক্স ভিডিও',
     description: 'স্ক্রিপ্ট থেকে মোশন-গ্রাফিক্স ভিডিও তৈরির মোবাইল-ফার্স্ট স্টুডিও।',

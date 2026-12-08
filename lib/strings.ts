@@ -57,6 +57,14 @@ export const STRINGS = {
     hoursAgoSuffix: 'ঘণ্টা আগে',
     daysAgoSuffix: 'দিন আগে',
     untitledProject: 'শিরোনামহীন প্রজেক্ট',
+    guideTitle: 'কীভাবে শুরু করবেন (৩টি সহজ ধাপ)',
+    guideDismiss: 'বুঝেছি, বন্ধ করুন',
+    guideSteps: [
+      'সেটিংসে গিয়ে আপনার নিজস্ব Gemini API কী সংরক্ষণ করুন (শুধু আপনার ডিভাইসে এনক্রিপ্টেড থাকে)।',
+      'হোমে বাংলা বা ইংরেজি স্ক্রিপ্ট লিখুন বা উদাহরণ বেছে নিয়ে "ভিডিও বানাও" চাপুন।',
+      'স্টুডিওতে দৃশ্য, AI ভয়েস/নিজের ভয়েস ও সাবটাইটেল মিলিয়ে MP4 ভিডিও রপ্তানি করুন।',
+    ],
+    importBackupQuickCta: 'ব্যাকআপ ইম্পোর্ট',
   },
   exampleScripts: [
     {
@@ -94,6 +102,7 @@ export const STRINGS = {
       checking: 'দৃশ্য কাঠামো, সময়কাল ও পঠনযোগ্যতা যাচাই করা হচ্ছে...',
       ready: 'দৃশ্য পরিকল্পনা প্রস্তুত হয়েছে।',
     },
+    sectionProgressPrefix: 'অংশ তৈরি হচ্ছে:',
     repairNotice: 'তথ্যে কাঠামোগত ত্রুটি পাওয়া গেছে — একবার সংশোধন চাওয়া হচ্ছে...',
     modelUsedLabel: 'ব্যবহৃত মডেল:',
     activeModelLabel: 'সক্রিয় মডেল:',
@@ -130,6 +139,8 @@ export const STRINGS = {
     scenesHeading: 'দৃশ্য তালিকা',
     resetSamplePlan: 'নমুনা রিসেট',
     anotherStyleBtn: 'আরেকটা স্টাইল',
+    oneTapRemixBtn: 'ওয়ান-ট্যাপ রিমিক্স',
+    remixDoneNotice: 'দৃশ্য টেমপ্লেট, ট্রানজিশন ও রঙের আবহ রিমিক্স করা হয়েছে।',
     regenerateAllBtn: 'পুরো ভিডিও আবার বানাও',
     regenerateDialogTitle: 'পুরো ভিডিও আবার বানাবেন?',
     regenerateDialogBody:
@@ -185,7 +196,7 @@ export const STRINGS = {
     openExportCta: 'ভিডিও রপ্তানি',
     modalTitle: 'ভিডিও রপ্তানি করুন',
     closeModal: 'বন্ধ করুন',
-    checkingSupport: 'ব্রাউজারের এনকোডার ক্ষমতা যাচাই করা হচ্ছে...',
+    checkingSupport: 'ব্রাউজারের এনকোডার ও স্টোরেজ ক্ষমতা যাচাই করা হচ্ছে...',
     resolutionLabel: 'রপ্তানি রেজোলিউশন',
     res720Label: '720p (ডিফল্ট)',
     res1080Label: '1080p (Full HD)',
@@ -196,6 +207,17 @@ export const STRINGS = {
     formatWebmFallbackLabel: 'WebM ভিডিও (MediaRecorder ফলব্যাক)',
     formatWebmNote:
       'এই ব্রাউজারে MP4 AAC অডিও বা H.264 পাওয়া যায়নি, তাই WebM ফরম্যাটে রপ্তানি হবে।',
+    opfsActiveBadge: 'OPFS ডিস্ক স্ট্রিমিং সক্রিয় (কম RAM ব্যবহার)',
+    opfsFallbackBadge: 'মেমোরি বাফার মোড (OPFS পাওয়া যায়নি)',
+    lowEndWarningTitle: 'কম RAM বা দীর্ঘ ভিডিওর জন্য 720p সুপারিশ করা হচ্ছে',
+    lowEndWarningBody:
+      'এই ডিভাইসের মেমোরি বা ভিডিওর দৈর্ঘ্য বিবেচনায় 1080p রপ্তানি ধীর হতে পারে বা আটকে যেতে পারে। নির্ভরযোগ্য ফলাফলের জন্য 720p ব্যবহার করুন।',
+    storageLowWarning:
+      'ডিভাইসে খালি স্টোরেজ কম মনে হচ্ছে। দীর্ঘ ভিডিও রপ্তানির আগে অপ্রয়োজনীয় ফাইল বা ক্যাশড অডিও মুছে নিতে পারেন।',
+    storageAvailablePrefix: 'উপলব্ধ স্টোরেজ:',
+    tabHiddenError:
+      'রপ্তানির সময় ট্যাবটি পেছনে বা লুকানো অবস্থায় চলে যাওয়ায় ব্রাউজার এনকোডিং থামিয়ে দিয়েছে। ট্যাবটি খোলা রেখে আবার চেষ্টা করুন।',
+    retryExportCta: 'আবার চেষ্টা করুন',
     audioMixingLabel: 'অডিও মিক্স ও সিঙ্ক করা হচ্ছে...',
     silentConfirmTitle: 'অডিও ছাড়াই নীরব ভিডিও রপ্তানি করবেন?',
     silentConfirmBody:
@@ -236,7 +258,7 @@ export const STRINGS = {
     ttsProgressPrefix: 'ভয়েস ক্লিপ তৈরি:',
     ttsRateLimitWait: 'ফ্রি সীমার কারণে কিছুক্ষণ অপেক্ষা করে আবার চেষ্টা করা হচ্ছে...',
     ttsDurationOver60Warning:
-      'ভয়েসের আসল দৈর্ঘ্যের কারণে মোট ভিডিও ৬০ সেকেন্ডের বেশি হয়ে গেছে। চাইলে কিছু দৃশ্যের ন্যারেশন ছোট করতে পারেন।',
+      'ভয়েসের আসল দৈর্ঘ্যের কারণে মোট ভিডিও ৬০ সেকেন্ডের বেশি হয়ে গেছে। দীর্ঘ ভিডিওর জন্য এটি স্বাভাবিক, তবে চাইলে ন্যারেশন ছোট করতে পারেন।',
     ttsMissingKeyError: 'AI ভয়েস বানাতে সেটিংস থেকে আপনার Gemini API কী সংরক্ষণ করুন।',
     ttsNoAudioError: 'ভয়েস অডিও পাওয়া যায়নি। আবার চেষ্টা করুন।',
     ownVoiceRecordStart: 'রেকর্ড শুরু করুন',
@@ -291,13 +313,66 @@ export const STRINGS = {
     engineCanvas: 'Canvas',
     engineRemotion: 'Remotion',
     engineHyperFrames: 'HyperFrames',
-    referenceVideoHeading: 'রেফারেন্স ভিডিও',
-    referenceVideoPlaceholder: 'রেফারেন্স ভিডিও আপলোড',
+    referenceVideoHeading: 'রেফারেন্স স্টাইল',
+    referenceVideoPlaceholder: 'রেফারেন্স ভিডিও থেকে স্টাইল নিন',
+    referenceVideoLimitsHint: 'সর্বোচ্চ ১৮ MB এবং ৩০ সেকেন্ডের ছোট ক্লিপ',
+    referenceStyleActiveLabel: 'সক্রিয় রেফারেন্স স্টাইল',
+    referenceStyleEditCta: 'সম্পাদনা / পরিবর্তন',
+    referenceStyleRemoveCta: 'সরান',
     comingSoon: 'শীঘ্রই',
+  },
+  referenceStyle: {
+    modalTitle: 'রেফারেন্স ভিডিও স্টাইল',
+    modalSubtitle:
+      'রেফারেন্স ভিডিওর রঙ, গতির ছন্দ, ট্রানজিশন ও সাবটাইটেলের ধরণ বিশ্লেষণ করে আপনার প্রজেক্টের জন্য কাস্টম স্টাইল তৈরি হবে।',
+    uploadLabel: 'ভিডিও ফাইল বেছে নিন (MP4, WebM, MOV)',
+    limitsRule: 'সীমা: সর্বোচ্চ ১৮ MB আকার এবং ৩০ সেকেন্ড দৈর্ঘ্য।',
+    privacyTitle: 'Google-এ ভিডিও পাঠানোর সম্মতি প্রয়োজন',
+    privacyBody:
+      'স্টাইল বিশ্লেষণের জন্য নির্বাচিত ভিডিও (বা এর কয়েকটি ফ্রেম) আপনার API কী দিয়ে সরাসরি Google Gemini-তে পাঠানো হবে। ব্যক্তিগত বা গোপনীয় ভিডিও আপলোড করবেন না। আপনার ভিডিওর ফুটেজ, লোগো, চরিত্র বা লেখা কপি করা হবে না।',
+    privacyConsentLabel:
+      'আমি বুঝতে পেরেছি যে বিশ্লেষণের জন্য ভিডিওটি Google-এ পাঠানো হবে এবং সম্মতি দিচ্ছি।',
+    analyzeBtn: 'স্টাইল বিশ্লেষণ করুন',
+    analyzingVideoBtn: 'ভিডিও বিশ্লেষণ চলছে...',
+    analyzingFramesBtn: 'ফ্রেম থেকে বিশ্লেষণ চলছে...',
+    fileTooLargeError: 'ভিডিও ফাইলটি ১৮ MB-এর বেশি। অনুগ্রহ করে ১৮ MB বা তার ছোট ভিডিও দিন।',
+    fileTooLongError: 'ভিডিওটি ৩০ সেকেন্ডের বেশি লম্বা। সর্বোচ্চ ৩০ সেকেন্ডের ক্লিপ ব্যবহার করুন।',
+    invalidVideoError: 'ভিডিও ফাইলটি পড়া যায়নি। অনুগ্রহ করে একটি বৈধ MP4 বা WebM ভিডিও বেছে নিন।',
+    missingKeyError: 'রেফারেন্স স্টাইল বিশ্লেষণের জন্য সেটিংস থেকে Gemini API কী সংরক্ষণ করুন।',
+    framesFallbackNotice:
+      'সরাসরি ভিডিও ইনপুট সফল না হওয়ায় ডিভাইসে কয়েকটি স্থির ফ্রেম তুলে বিশ্লেষণ করা হয়েছে। গতির ছন্দ (motion pacing) বিশ্লেষণ সীমিত হয়েছে।',
+    matchedHeading: 'যা মেলানো হয়েছে (JEXRA ইঞ্জিনে প্রয়োগযোগ্য)',
+    unsupportedHeading: 'যা হুবহু অনুকরণ করা সম্ভব নয়',
+    editorHeading: 'স্টাইল প্রোফাইল সম্পাদনা করুন',
+    styleNameLabel: 'স্টাইলের নাম',
+    mappedStyleLabel: 'মূল ভিত্তি স্টাইল',
+    motionEnergyLabel: 'মোশন গতি (Energy)',
+    motionEnergyOptions: {
+      calm: 'ধীর ও শান্ত',
+      balanced: 'ভারসাম্যপূর্ণ',
+      energetic: 'দ্রুত ও প্রাণবন্ত',
+    },
+    subtitleLookLabel: 'সাবটাইটেল স্টাইল',
+    subtitleLookOptions: {
+      dark_pill: 'ডার্ক পিল বক্স',
+      minimal_bar: 'স্লিম নিচের বার',
+      accent_outline: 'অ্যাকসেন্ট বর্ডার কার্ড',
+    },
+    colorsHeading: 'রঙের প্যালেট',
+    colorPrimaryLabel: 'পটভূমি ১',
+    colorSecondaryLabel: 'পটভূমি ২',
+    colorAccentLabel: 'অ্যাকসেন্ট',
+    colorTextLabel: 'মূল লেখা',
+    colorHighlightLabel: 'হাইলাইট',
+    saveAndApplyBtn: 'সংরক্ষণ ও প্রয়োগ করুন',
+    savedStylesHeading: 'সংরক্ষিত রেফারেন্স স্টাইলসমূহ',
+    applySavedBtn: 'প্রয়োগ করুন',
+    deleteSavedBtn: 'মুছুন',
+    removeActiveBtn: 'স্টাইল সরিয়ে ডিফল্টে ফিরুন',
   },
   settings: {
     heading: 'সেটিংস',
-    subheading: 'আপনার নিজস্ব Gemini API কী এবং মডেল পছন্দ এখানে পরিচালনা করুন।',
+    subheading: 'আপনার নিজস্ব Gemini API কী, মডেল, ব্যাকআপ ও স্টোরেজ পরিচালনা করুন।',
     apiKeySectionTitle: 'Gemini API কী (BYOK)',
     apiKeySectionDesc:
       'এই অ্যাপ কোনো বিল্ট-ইন কী ব্যবহার করে না। আপনার কী শুধুমাত্র এই ব্রাউজারের IndexedDB-তে AES-GCM এনক্রিপশনে সংরক্ষিত থাকে।',
@@ -315,7 +390,7 @@ export const STRINGS = {
     keyDeleteDialogBody:
       'সংরক্ষিত Gemini API কী এই ডিভাইস থেকে মুছে ফেলা হবে।',
     keyEmptyError: 'সংরক্ষণ বা পরীক্ষা করার আগে অনুগ্রহ করে একটি API কী লিখুন।',
-    keySavedSuccess: 'API কী এনক্রিপ্ট করে এই ডিভাইসে সংরক্ষণ করা হয়েছে।',
+    keySavedSuccess: 'API কী এনক্রিপ্ট করে এই ডিভাইসে সংরক্ষক্ষণ করা হয়েছে।',
     keyDeletedSuccess: 'সংরক্ষিত API কী মুছে ফেলা হয়েছে।',
     keyTestSuccessPrefix: 'কী সঠিক আছে। পাওয়া মডেল সংখ্যা:',
     keyTestInvalid:
@@ -347,5 +422,30 @@ export const STRINGS = {
     lastTestedPrefix: 'সর্বশেষ পরীক্ষা:',
     encryptionUnavailable:
       'এই ব্রাউজারে নিরাপদ WebCrypto এনক্রিপশন পাওয়া যায়নি।',
+    backupSectionTitle: 'প্রজেক্ট ব্যাকআপ ও স্টোরেজ',
+    backupSectionDesc:
+      'অডিওসহ আপনার সব প্রজেক্ট ও রেফারেন্স স্টাইল একটি ব্যাকআপ ফাইলে সংরক্ষণ বা পুনরুদ্ধার করুন। নিরাপত্তার জন্য ব্যাকআপে কখনোই API কী থাকে না।',
+    exportBackupBtn: 'প্রজেক্ট ব্যাকআপ ডাউনলোড (.json)',
+    importBackupBtn: 'ব্যাকআপ ফাইল ইম্পোর্ট করুন',
+    clearAudioCacheBtn: 'ক্যাশড ভয়েস অডিও মুছুন',
+    clearAudioCacheConfirmTitle: 'ক্যাশড AI ভয়েস অডিও মুছবেন?',
+    clearAudioCacheConfirmBody:
+      'ক্যাশ করা AI ভয়েস ক্লিপগুলো মুছে যাবে এবং ডিভাইসের জায়গা খালি হবে। প্রজেক্ট, স্ক্রিপ্ট ও নিজের রেকর্ড করা ভয়েস অক্ষত থাকবে।',
+    storageUsedLabel: 'ব্যবহৃত স্টোরেজ',
+    storageAudioCacheLabel: 'ক্যাশড AI ভয়েস',
+    storageOwnVoiceLabel: 'নিজের ভয়েস ফাইল',
+    storageProjectsCountLabel: 'সংরক্ষিত প্রজেক্ট',
+    backupExportSuccess: 'ব্যাকআপ ফাইল প্রস্তুত ও ডাউনলোড হয়েছে (API কী ছাড়াই)।',
+    backupImportSuccessPrefix: 'সফলভাবে ইম্পোর্ট হয়েছে:',
+    backupImportInvalid:
+      'ব্যাকআপ ফাইলটি বৈধ JEXRA ব্যাকআপ নয় বা তথ্য ক্ষতিগ্রস্ত।',
+    cacheClearedSuccess: 'ক্যাশড AI ভয়েস অডিও মুছে ফেলা হয়েছে।',
+    pwaInstallTitle: 'অ্যাপ হিসেবে ইনস্টল করুন',
+    pwaInstallDesc:
+      'হোম স্ক্রিনে JEXRA ইনস্টল করলে পূর্ণ স্ক্রিনে দ্রুত চালু করা যাবে।',
+    pwaInstallBtn: 'অ্যাপ ইনস্টল করুন',
+    pwaInstalledNote: 'JEXRA ইতিমধ্যে অ্যাপ হিসেবে চালু বা ইনস্টল করা আছে।',
+    pwaIosInstructions:
+      'Safari-তে নিচের Share আইকনে ট্যাপ করে "Add to Home Screen" বেছে নিন।',
   },
 } as const;

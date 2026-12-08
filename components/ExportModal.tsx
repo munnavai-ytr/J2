@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Download,
   Film,
+  HardDrive,
   Loader2,
   Volume2,
   VolumeX,
@@ -14,10 +15,13 @@ import {
 } from 'lucide-react';
 import {
   AudioExportFailedError,
+  cleanupOpfsExportTemps,
   detectExportCapabilities,
   exportScenePlanVideo,
   formatBytesCompact,
+  TabHiddenExportError,
 } from '@/lib/export-video';
+import { getTotalDuration } from '@/lib/scene-plan';
 import { STRINGS } from '@/lib/strings';
 import type {
   AudioClipRecord,
@@ -45,6 +49,8 @@ interface ExportModalProps {
   onCapabilitiesResolved: (caps: ExportCapabilities) => void;
   onClose: () => void;
 }
+
+const LOW_STORAGE_THRESHOLD_BYTES = 80 * 1024 * 1024; // 80 MB
 
 export default function ExportModal({
   open,
@@ -79,11 +85,16 @@ export default function ExportModal({
   useEffect(() => {
     if (!open) return;
     let active = true;
+    const totalSec = getTotalDuration(plan);
     detectExportCapabilities(plan.aspect).then((caps) => {
       if (!active) return;
       onCapabilitiesResolved(caps);
+      // Recommend 720p automatically on low-end devices or long (>60s) videos
+      const shouldPrefer720 = caps.isLowEndDevice || totalSec > 65;
       setSelectedRes(
-        initialResolution === '1080p' && caps.mp4Supported1080p
+        !shouldPrefer720 &&
+          initialResolution === '1080p' &&
+          caps.mp4Supported1080p
           ? '1080p'
           : '720p'
       );
@@ -91,12 +102,15 @@ export default function ExportModal({
     return () => {
       active = false;
     };
-  }, [open, plan.aspect, initialResolution, onCapabilitiesResolved]);
+  }, [open, plan, initialResolution, onCapabilitiesResolved]);
 
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && exportState.status !== 'exporting') {
+        revokeActiveBlobUrl();
+        void cleanupOpfsExportTemps();
+        setExportState({ status: 'idle' });
         onClose();
       }
     };
@@ -108,6 +122,7 @@ export default function ExportModal({
     return () => {
       abortControllerRef.current?.abort();
       revokeActiveBlobUrl();
+      void cleanupOpfsExportTemps();
     };
   }, []);
 
@@ -116,6 +131,7 @@ export default function ExportModal({
       return;
     }
     revokeActiveBlobUrl();
+    void cleanupOpfsExportTemps();
     setExportState({ status: 'idle' });
     onClose();
   };
@@ -148,6 +164,7 @@ export default function ExportModal({
       format,
       progress: 0,
       resolution: effectiveRes,
+      usedOpfs: capabilities.opfsSupported && format === 'mp4',
     });
 
     try {
@@ -196,8 +213,18 @@ export default function ExportModal({
         byteLength: result.blob.size,
         resolution: effectiveRes,
         hasAudio: result.hasAudio,
+        usedOpfs: result.usedOpfs,
       });
     } catch (error) {
+      if (error instanceof TabHiddenExportError) {
+        setExportState({
+          status: 'error',
+          message: error.message,
+          tabHiddenAborted: true,
+        });
+        return;
+      }
+
       if (error instanceof AudioExportFailedError) {
         setExportState({
           status: 'needs_silent_confirm',
@@ -224,6 +251,8 @@ export default function ExportModal({
     abortControllerRef.current?.abort();
   };
 
+  const totalDurationSec = getTotalDuration(plan);
+  const isLongVideo = totalDurationSec > 65;
   const audioRequested = voiceEnabled || sfxEnabled;
   const canAnyExport =
     capabilities !== null &&
@@ -238,6 +267,14 @@ export default function ExportModal({
   const willExportMp4 =
     isMp4VideoAvailable &&
     (!audioRequested || Boolean(capabilities?.aacSupported));
+
+  const storageLow =
+    capabilities?.estimatedAvailableBytes !== null &&
+    capabilities?.estimatedAvailableBytes !== undefined &&
+    capabilities.estimatedAvailableBytes < LOW_STORAGE_THRESHOLD_BYTES;
+
+  const show720pRecommendation =
+    Boolean(capabilities?.isLowEndDevice) || isLongVideo;
 
   return (
     <AnimatePresence>
@@ -262,7 +299,7 @@ export default function ExportModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            className="relative z-10 w-full max-w-md rounded-2xl border border-white/[0.1] bg-[#141721] p-6 shadow-2xl"
+            className="relative z-10 max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/[0.1] bg-[#141721] p-6 shadow-2xl"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -315,8 +352,8 @@ export default function ExportModal({
                 </div>
               ) : (
                 <>
-                  {/* Format & Audio Codec Notice */}
-                  <div className="rounded-xl border border-white/[0.08] bg-[#10131C] p-3.5 text-xs text-[#A1A7B8]">
+                  {/* Format, OPFS & Storage Readiness */}
+                  <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#10131C] p-3.5 text-xs text-[#A1A7B8]">
                     <div className="flex items-center justify-between gap-2">
                       <p className="font-medium text-[#E2E5EE]">
                         {willExportMp4
@@ -324,8 +361,8 @@ export default function ExportModal({
                             ? STRINGS.export.formatMp4AudioLabel
                             : STRINGS.export.formatMp4Label
                           : audioRequested && capabilities.webmWebCodecsSupported
-                          ? STRINGS.export.formatWebmOpusLabel
-                          : STRINGS.export.formatWebmFallbackLabel}
+                            ? STRINGS.export.formatWebmOpusLabel
+                            : STRINGS.export.formatWebmFallbackLabel}
                       </p>
                       <span className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] text-[#E2E5EE]">
                         {audioRequested ? (
@@ -335,14 +372,61 @@ export default function ExportModal({
                         )}
                       </span>
                     </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8A87FA]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+                        {capabilities.opfsSupported
+                          ? STRINGS.export.opfsActiveBadge
+                          : STRINGS.export.opfsFallbackBadge}
+                      </span>
+                      {capabilities.estimatedAvailableBytes !== null ? (
+                        <span className="text-[#6F7689] tabular-nums">
+                          {STRINGS.export.storageAvailablePrefix}{' '}
+                          {formatBytesCompact(capabilities.estimatedAvailableBytes)}
+                        </span>
+                      ) : null}
+                    </div>
+
                     {!willExportMp4 ? (
-                      <p className="mt-1.5 leading-relaxed text-amber-300/90">
+                      <p className="leading-relaxed text-amber-300/90">
                         {STRINGS.export.formatWebmNote}
                       </p>
                     ) : null}
                   </div>
 
-                  {/* Resolution picker when idle/done/error/canceled */}
+                  {/* Low-End Device / Long Video Warning */}
+                  {show720pRecommendation &&
+                  exportState.status !== 'exporting' &&
+                  exportState.status !== 'done' ? (
+                    <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-200">
+                      <AlertTriangle
+                        className="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <p className="font-semibold text-amber-100">
+                          {STRINGS.export.lowEndWarningTitle}
+                        </p>
+                        <p className="mt-0.5 text-amber-200/85">
+                          {STRINGS.export.lowEndWarningBody}
+                        </p>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* Low Storage Warning */}
+                  {storageLow && exportState.status === 'idle' ? (
+                    <div className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">
+                      <AlertTriangle
+                        className="mt-0.5 h-4 w-4 shrink-0 text-red-400"
+                        aria-hidden="true"
+                      />
+                      <span>{STRINGS.export.storageLowWarning}</span>
+                    </div>
+                  ) : null}
+
+                  {/* Resolution picker */}
                   {exportState.status !== 'exporting' &&
                   exportState.status !== 'needs_silent_confirm' ? (
                     <div>
@@ -531,9 +615,11 @@ export default function ExportModal({
                     >
                       <Film className="h-4 w-4" aria-hidden="true" />
                       <span>
-                        {exportState.status === 'done'
-                          ? STRINGS.export.exportAgain
-                          : STRINGS.export.startExport}
+                        {exportState.status === 'error'
+                          ? STRINGS.export.retryExportCta
+                          : exportState.status === 'done'
+                            ? STRINGS.export.exportAgain
+                            : STRINGS.export.startExport}
                       </span>
                     </button>
                   ) : null}

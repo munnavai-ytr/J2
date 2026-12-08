@@ -19,6 +19,7 @@ import type {
   AppScreen,
   AppSettingsRecord,
   ProjectOptions,
+  ReferenceStyleProfile,
   ScenePlan,
   VideoProject,
 } from '@/lib/types';
@@ -43,6 +44,9 @@ export default function AppShell() {
   const [draftScenePlan, setDraftScenePlan] = useState<ScenePlan>(() =>
     createDefaultSamplePlan()
   );
+  const [draftReferenceStyle, setDraftReferenceStyle] = useState<
+    ReferenceStyleProfile | undefined
+  >(undefined);
 
   const [projects, setProjects] = useState<VideoProject[]>([]);
   const projectsRef = useRef<VideoProject[]>([]);
@@ -93,6 +97,9 @@ export default function AppShell() {
     : null;
 
   const homeActiveOptions = editingProject ? editingProject.options : draftOptions;
+  const homeReferenceStyle = editingProject
+    ? editingProject.referenceStyle
+    : draftReferenceStyle;
 
   const handleHomeOptionsChange = useCallback(
     async (nextOptions: ProjectOptions) => {
@@ -112,6 +119,58 @@ export default function AppShell() {
       const updated: VideoProject = {
         ...current,
         options: nextOptions,
+        updatedAt: Date.now(),
+      };
+
+      const nextList = projectsRef.current
+        .map((item) => (item.id === updated.id ? updated : item))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      projectsRef.current = nextList;
+      setProjects(nextList);
+
+      try {
+        await saveProject(updated);
+      } catch {
+        // Keep in-memory state responsive
+      }
+    },
+    [editingProjectId]
+  );
+
+  const handleHomeReferenceStyleChange = useCallback(
+    async (nextStyle: ReferenceStyleProfile | undefined) => {
+      if (!editingProjectId) {
+        setDraftReferenceStyle(nextStyle);
+        if (nextStyle) {
+          setDraftOptions((prev) => ({
+            ...prev,
+            style: nextStyle.mappedStyle,
+          }));
+        }
+        return;
+      }
+
+      const current = projectsRef.current.find(
+        (item) => item.id === editingProjectId
+      );
+      if (!current) {
+        setDraftReferenceStyle(nextStyle);
+        return;
+      }
+
+      const updated: VideoProject = {
+        ...current,
+        referenceStyle: nextStyle,
+        options: nextStyle
+          ? { ...current.options, style: nextStyle.mappedStyle }
+          : current.options,
+        scenePlan: current.scenePlan
+          ? {
+              ...current.scenePlan,
+              style: nextStyle ? nextStyle.mappedStyle : current.scenePlan.style,
+              styleProfile: nextStyle,
+            }
+          : current.scenePlan,
         updatedAt: Date.now(),
       };
 
@@ -155,13 +214,22 @@ export default function AppShell() {
             }
           : existing?.previousPlanSnapshot;
 
+      const activeStyleProfile = existing
+        ? (existing.referenceStyle ?? payload.plan.styleProfile)
+        : (draftReferenceStyle ?? payload.plan.styleProfile);
+
+      const finalPlan: ScenePlan = activeStyleProfile
+        ? { ...payload.plan, styleProfile: activeStyleProfile }
+        : payload.plan;
+
       const projectToSave: VideoProject = existing
         ? {
             ...existing,
             title: deriveProjectTitle(trimmed),
             script: trimmed,
             options: { ...payload.options },
-            scenePlan: payload.plan,
+            referenceStyle: activeStyleProfile,
+            scenePlan: finalPlan,
             planSource: 'generated',
             generatedWithModel: payload.modelUsed,
             previousPlanSnapshot: previousSnapshot,
@@ -172,7 +240,8 @@ export default function AppShell() {
             title: deriveProjectTitle(trimmed),
             script: trimmed,
             options: { ...payload.options },
-            scenePlan: payload.plan,
+            referenceStyle: activeStyleProfile,
+            scenePlan: finalPlan,
             planSource: 'generated',
             generatedWithModel: payload.modelUsed,
             createdAt: now,
@@ -193,10 +262,13 @@ export default function AppShell() {
       setProjects(nextList);
       setActiveProjectId(projectToSave.id);
       setEditingProjectId(null);
+      if (!existing) {
+        setDraftReferenceStyle(undefined);
+      }
       setJustCreatedNotice(true);
       setScreen('studio');
     },
-    [editingProjectId]
+    [editingProjectId, draftReferenceStyle]
   );
 
   const handleSaveDraftWithSample = useCallback(
@@ -209,18 +281,27 @@ export default function AppShell() {
         ? projectsRef.current.find((item) => item.id === editingProjectId)
         : undefined;
 
+      const activeStyleProfile = existing
+        ? existing.referenceStyle
+        : draftReferenceStyle;
+      const baseSample =
+        existing?.scenePlan ??
+        createDefaultSamplePlan(
+          optionsSnapshot.aspectRatio,
+          optionsSnapshot.style
+        );
+      const sampleWithStyle: ScenePlan = activeStyleProfile
+        ? { ...baseSample, styleProfile: activeStyleProfile }
+        : baseSample;
+
       const projectToSave: VideoProject = existing
         ? {
             ...existing,
             title: deriveProjectTitle(trimmed),
             script: trimmed,
             options: { ...optionsSnapshot },
-            scenePlan:
-              existing.scenePlan ??
-              createDefaultSamplePlan(
-                optionsSnapshot.aspectRatio,
-                optionsSnapshot.style
-              ),
+            referenceStyle: activeStyleProfile,
+            scenePlan: sampleWithStyle,
             planSource: existing.planSource ?? 'sample',
             updatedAt: now,
           }
@@ -229,10 +310,8 @@ export default function AppShell() {
             title: deriveProjectTitle(trimmed),
             script: trimmed,
             options: { ...optionsSnapshot },
-            scenePlan: createDefaultSamplePlan(
-              optionsSnapshot.aspectRatio,
-              optionsSnapshot.style
-            ),
+            referenceStyle: activeStyleProfile,
+            scenePlan: sampleWithStyle,
             planSource: 'sample',
             createdAt: now,
             updatedAt: now,
@@ -252,10 +331,13 @@ export default function AppShell() {
       setProjects(nextList);
       setActiveProjectId(projectToSave.id);
       setEditingProjectId(null);
+      if (!existing) {
+        setDraftReferenceStyle(undefined);
+      }
       setJustCreatedNotice(false);
       setScreen('studio');
     },
-    [editingProjectId]
+    [editingProjectId, draftReferenceStyle]
   );
 
   const handleOpenProject = useCallback((project: VideoProject) => {
@@ -355,6 +437,7 @@ export default function AppShell() {
   const handleStartNewScript = useCallback(() => {
     setEditingProjectId(null);
     setScriptDraft('');
+    setDraftReferenceStyle(undefined);
     setJustCreatedNotice(false);
     setScreen('home');
   }, []);
@@ -379,6 +462,23 @@ export default function AppShell() {
     },
     []
   );
+
+  const handleRefreshProjectsFromBackup = useCallback(async () => {
+    try {
+      const loadedProjects = await listProjects();
+      projectsRef.current = loadedProjects;
+      setProjects(loadedProjects);
+      if (loadedProjects.length > 0) {
+        setActiveProjectId((prev) =>
+          prev && loadedProjects.some((p) => p.id === prev)
+            ? prev
+            : loadedProjects[0].id
+        );
+      }
+    } catch {
+      // ignore IndexedDB refresh error
+    }
+  }, []);
 
   const navItems: readonly {
     id: AppScreen;
@@ -469,6 +569,8 @@ export default function AppShell() {
                   onScriptChange={setScriptDraft}
                   options={homeActiveOptions}
                   onOptionsChange={handleHomeOptionsChange}
+                  referenceStyle={homeReferenceStyle}
+                  onReferenceStyleChange={handleHomeReferenceStyleChange}
                   settings={settings}
                   onSaveGeneratedProject={handleSaveGeneratedProject}
                   onSaveDraftWithSample={handleSaveDraftWithSample}
@@ -476,6 +578,7 @@ export default function AppShell() {
                   projectsLoaded={projectsLoaded}
                   onOpenProject={handleOpenProject}
                   onDeleteProject={handleDeleteProject}
+                  onImportedBackup={handleRefreshProjectsFromBackup}
                   onOpenSettings={() => setScreen('settings')}
                 />
               ) : null}
@@ -486,6 +589,8 @@ export default function AppShell() {
                   settings={settings}
                   draftOptions={draftOptions}
                   draftScenePlan={draftScenePlan}
+                  draftReferenceStyle={draftReferenceStyle}
+                  onDraftReferenceStyleChange={setDraftReferenceStyle}
                   justCreatedNotice={justCreatedNotice}
                   onOptionsChange={handleStudioOptionsChange}
                   onScenePlanChange={handleStudioScenePlanChange}
@@ -499,6 +604,7 @@ export default function AppShell() {
                 <SettingsView
                   settings={settings}
                   onUpdateSettings={handleUpdateSettings}
+                  onImportedBackup={handleRefreshProjectsFromBackup}
                 />
               ) : null}
             </motion.div>

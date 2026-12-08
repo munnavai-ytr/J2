@@ -1,4 +1,9 @@
-import type { AspectRatio, ScenePlanItem, VideoStyle } from '@/lib/types';
+import type {
+  AspectRatio,
+  ReferenceStyleProfile,
+  ScenePlanItem,
+  VideoStyle,
+} from '@/lib/types';
 import {
   clamp01,
   easeInOutCubic,
@@ -6,9 +11,9 @@ import {
   easeOutCubic,
   easeOutQuart,
   hashStringSeed,
+  resolveStyleTheme,
   seededUnit,
   staggerProgress,
-  STYLE_THEMES,
   type StyleTheme,
 } from './styles';
 import {
@@ -24,6 +29,7 @@ export interface TemplateDrawContext {
   scene: ScenePlanItem;
   sceneIndex: number;
   style: VideoStyle;
+  styleProfile?: ReferenceStyleProfile;
   aspect: AspectRatio;
   width: number;
   height: number;
@@ -75,10 +81,16 @@ function drawBackdropAndParticles(params: TemplateDrawContext, theme: StyleTheme
   const { background } = scene;
   const seed = hashStringSeed(scene.id) ^ (sceneIndex * 997);
 
-  // Layer 1: Base background (blend scene colors with style character)
-  const primary = background.primary || theme.bgPrimary;
-  const secondary = background.secondary || theme.bgSecondary;
-  const accent = background.accent || theme.accent;
+  // Layer 1: Base background (apply extracted ReferenceStyleProfile palette when active)
+  const primary = params.styleProfile
+    ? theme.bgPrimary
+    : background.primary || theme.bgPrimary;
+  const secondary = params.styleProfile
+    ? theme.bgSecondary
+    : background.secondary || theme.bgSecondary;
+  const accent = params.styleProfile
+    ? theme.accent
+    : background.accent || theme.accent;
 
   if (background.kind === 'solid') {
     ctx.fillStyle = primary;
@@ -898,7 +910,7 @@ function drawOutro(
 }
 
 export function renderSingleScene(params: TemplateDrawContext): void {
-  const theme = STYLE_THEMES[params.style] ?? STYLE_THEMES.Minimal;
+  const theme = resolveStyleTheme(params.style, params.styleProfile);
   const frame = computeSafeFrame(
     params.width,
     params.height,

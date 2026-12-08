@@ -2,22 +2,28 @@ import {
   DEFAULT_TEXT_MODEL_ID,
   VOICE_MODEL_ID,
 } from './models';
+import { validateScenePlan } from './scene-plan';
 import { STRINGS } from './strings';
 import type {
   AppSettingsRecord,
   AudioClipRecord,
+  JexraBackupBundle,
   ProjectOptions,
+  ReferenceStyleProfile,
+  SerializedAudioClipBackup,
+  StorageUsageSummary,
   VideoProject,
 } from './types';
 
 export const JEXRA_DB_NAME = 'jexra_db';
-export const JEXRA_DB_VERSION = 2;
+export const JEXRA_DB_VERSION = 3;
 
 export const STORE_PROJECTS = 'projects';
 export const STORE_KEYSTORE = 'keystore';
 export const STORE_SECRETS = 'secrets';
 export const STORE_SETTINGS = 'settings';
 export const STORE_AUDIO_CLIPS = 'audio_clips';
+export const STORE_STYLE_PROFILES = 'style_profiles';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -55,6 +61,12 @@ export function openJexraDb(): Promise<IDBDatabase> {
           keyPath: 'id',
         });
         clipsStore.createIndex('projectId', 'projectId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_STYLE_PROFILES)) {
+        const styleStore = db.createObjectStore(STORE_STYLE_PROFILES, {
+          keyPath: 'id',
+        });
+        styleStore.createIndex('updatedAt', 'updatedAt', { unique: false });
       }
     };
 
@@ -151,6 +163,13 @@ export async function getAudioClip(id: string): Promise<AudioClipRecord | null> 
   return clip ?? null;
 }
 
+export async function listAllAudioClips(): Promise<AudioClipRecord[]> {
+  const db = await openJexraDb();
+  const tx = db.transaction(STORE_AUDIO_CLIPS, 'readonly');
+  const store = tx.objectStore(STORE_AUDIO_CLIPS);
+  return runIdbRequest<AudioClipRecord[]>(store.getAll());
+}
+
 export async function putAudioClip(record: AudioClipRecord): Promise<AudioClipRecord> {
   const db = await openJexraDb();
   const tx = db.transaction(STORE_AUDIO_CLIPS, 'readwrite');
@@ -173,6 +192,494 @@ export async function deleteAudioClipsByProject(projectId: string): Promise<void
   const index = store.index('projectId');
   const keys = await runIdbRequest<IDBValidKey[]>(index.getAllKeys(projectId));
   await Promise.all(keys.map((key) => runIdbRequest(store.delete(key))));
+}
+
+export async function clearCachedTtsAudioClips(): Promise<{
+  deletedCount: number;
+  reclaimedBytes: number;
+}> {
+  const clips = await listAllAudioClips();
+  const ttsClips = clips.filter((c) => c.kind === 'tts');
+  if (ttsClips.length === 0) {
+    return { deletedCount: 0, reclaimedBytes: 0 };
+  }
+
+  const db = await openJexraDb();
+  const tx = db.transaction(STORE_AUDIO_CLIPS, 'readwrite');
+  const store = tx.objectStore(STORE_AUDIO_CLIPS);
+  let reclaimedBytes = 0;
+
+  await Promise.all(
+    ttsClips.map((clip) => {
+      reclaimedBytes += clip.bytes?.byteLength ?? 0;
+      return runIdbRequest(store.delete(clip.id));
+    })
+  );
+
+  return { deletedCount: ttsClips.length, reclaimedBytes };
+}
+
+export async function listStyleProfiles(): Promise<ReferenceStyleProfile[]> {
+  const db = await openJexraDb();
+  const tx = db.transaction(STORE_STYLE_PROFILES, 'readonly');
+  const store = tx.objectStore(STORE_STYLE_PROFILES);
+  const items = await runIdbRequest<ReferenceStyleProfile[]>(store.getAll());
+  return items.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function saveStyleProfile(
+  profile: ReferenceStyleProfile
+): Promise<ReferenceStyleProfile> {
+  const db = await openJexraDb();
+  const tx = db.transaction(STORE_STYLE_PROFILES, 'readwrite');
+  const store = tx.objectStore(STORE_STYLE_PROFILES);
+  await runIdbRequest(store.put(profile));
+  return profile;
+}
+
+export async function deleteStyleProfile(id: string): Promise<void> {
+  const db = await openJexraDb();
+  const tx = db.transaction(STORE_STYLE_PROFILES, 'readwrite');
+  const store = tx.objectStore(STORE_STYLE_PROFILES);
+  await runIdbRequest(store.delete(id));
+}
+
+export async function estimateAppStorage(): Promise<StorageUsageSummary> {
+  let quotaBytes: number | null = null;
+  let usageBytes: number | null = null;
+  let availableBytes: number | null = null;
+
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.storage &&
+    typeof navigator.storage.estimate === 'function'
+  ) {
+    try {
+      const est = await navigator.storage.estimate();
+      if (typeof est.quota === 'number') quotaBytes = est.quota;
+      if (typeof est.usage === 'number') usageBytes = est.usage;
+      if (quotaBytes !== null && usageBytes !== null) {
+        availableBytes = Math.max(0, quotaBytes - usageBytes);
+      }
+    } catch {
+      // ignore storage estimate errors
+    }
+  }
+
+  const [projects, styles, clips] = await Promise.all([
+    listProjects().catch(() => [] as VideoProject[]),
+    listStyleProfiles().catch(() => [] as ReferenceStyleProfile[]),
+    listAllAudioClips().catch(() => [] as AudioClipRecord[]),
+  ]);
+
+  let ttsClipCount = 0;
+  let ttsBytes = 0;
+  let ownClipCount = 0;
+  let ownBytes = 0;
+
+  for (const clip of clips) {
+    const len = clip.bytes?.byteLength ?? 0;
+    if (clip.kind === 'own') {
+      ownClipCount += 1;
+      ownBytes += len;
+    } else {
+      ttsClipCount += 1;
+      ttsBytes += len;
+    }
+  }
+
+  return {
+    quotaBytes,
+    usageBytes,
+    availableBytes,
+    projectCount: projects.length,
+    styleCount: styles.length,
+    ttsClipCount,
+    ttsBytes,
+    ownClipCount,
+    ownBytes,
+  };
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    chunks.push(String.fromCharCode(...slice));
+  }
+  return btoa(chunks.join(''));
+}
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+const HEX_COLOR_SAFE_REGEX = /^#[0-9a-fA-F]{6}$/;
+
+function sanitizeStyleProfileInput(raw: unknown): ReferenceStyleProfile | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
+  if (typeof obj.name !== 'string' || !obj.name.trim()) return null;
+  const mappedStyle =
+    obj.mappedStyle === 'Minimal' ||
+    obj.mappedStyle === 'Bold' ||
+    obj.mappedStyle === 'Cinematic' ||
+    obj.mappedStyle === 'Explainer'
+      ? obj.mappedStyle
+      : 'Minimal';
+
+  const rawColors =
+    obj.colors && typeof obj.colors === 'object'
+      ? (obj.colors as Record<string, unknown>)
+      : {};
+
+  const safeColor = (val: unknown, fallback: string) =>
+    typeof val === 'string' && HEX_COLOR_SAFE_REGEX.test(val.trim())
+      ? val.trim()
+      : fallback;
+
+  const motionEnergy =
+    obj.motionEnergy === 'calm' ||
+    obj.motionEnergy === 'balanced' ||
+    obj.motionEnergy === 'energetic'
+      ? obj.motionEnergy
+      : 'balanced';
+
+  const preferredSubtitleLook =
+    obj.preferredSubtitleLook === 'dark_pill' ||
+    obj.preferredSubtitleLook === 'minimal_bar' ||
+    obj.preferredSubtitleLook === 'accent_outline'
+      ? obj.preferredSubtitleLook
+      : 'dark_pill';
+
+  const rawPacing =
+    obj.pacingSec && typeof obj.pacingSec === 'object'
+      ? (obj.pacingSec as Record<string, unknown>)
+      : {};
+  const minP = Math.max(1.2, Math.min(8, Number(rawPacing.min) || 2.0));
+  const maxP = Math.max(minP, Math.min(12, Number(rawPacing.max) || 4.5));
+
+  const validTransitions = new Set(['fade', 'slide', 'zoom', 'wipe']);
+  const preferredTransitions = Array.isArray(obj.preferredTransitions)
+    ? obj.preferredTransitions.filter(
+        (t): t is 'fade' | 'slide' | 'zoom' | 'wipe' =>
+          typeof t === 'string' && validTransitions.has(t)
+      )
+    : [];
+
+  return {
+    id: obj.id.trim().slice(0, 80),
+    name: obj.name.trim().slice(0, 80),
+    createdAt: Number(obj.createdAt) || Date.now(),
+    updatedAt: Number(obj.updatedAt) || Date.now(),
+    sourceFileName:
+      typeof obj.sourceFileName === 'string'
+        ? obj.sourceFileName.slice(0, 120)
+        : undefined,
+    sourceDurationSec: Number.isFinite(Number(obj.sourceDurationSec))
+      ? Number(obj.sourceDurationSec)
+      : undefined,
+    analysisMethod:
+      obj.analysisMethod === 'video_inline' ||
+      obj.analysisMethod === 'frames_fallback' ||
+      obj.analysisMethod === 'manual'
+        ? obj.analysisMethod
+        : 'manual',
+    mappedStyle,
+    colors: {
+      bgPrimary: safeColor(rawColors.bgPrimary, '#0E1017'),
+      bgSecondary: safeColor(rawColors.bgSecondary, '#161A26'),
+      accent: safeColor(rawColors.accent, '#7C79FF'),
+      textPrimary: safeColor(rawColors.textPrimary, '#F5F6FA'),
+      highlightColor: safeColor(rawColors.highlightColor, '#9E9BFF'),
+    },
+    motionEnergy,
+    pacingSec: { min: minP, max: maxP },
+    preferredTransitions:
+      preferredTransitions.length > 0 ? preferredTransitions : ['fade', 'slide'],
+    preferredSubtitleLook,
+    matchedTraits: Array.isArray(obj.matchedTraits)
+      ? obj.matchedTraits
+          .filter((s): s is string => typeof s === 'string')
+          .slice(0, 10)
+      : [],
+    unsupportedTraits: Array.isArray(obj.unsupportedTraits)
+      ? obj.unsupportedTraits
+          .filter((s): s is string => typeof s === 'string')
+          .slice(0, 10)
+      : [],
+    notes:
+      typeof obj.notes === 'string' ? obj.notes.slice(0, 280) : undefined,
+  };
+}
+
+/**
+ * Exports projects, saved styles, and associated audio clips to a portable bundle.
+ * Security contract: NEVER reads or includes API keys (`secrets` or `keystore`).
+ */
+export async function exportProjectsBackupBundle(
+  projectIds?: string[]
+): Promise<JexraBackupBundle> {
+  const [allProjects, savedStyles, allClips] = await Promise.all([
+    listProjects(),
+    listStyleProfiles().catch(() => [] as ReferenceStyleProfile[]),
+    listAllAudioClips().catch(() => [] as AudioClipRecord[]),
+  ]);
+
+  const selectedProjects =
+    projectIds && projectIds.length > 0
+      ? allProjects.filter((p) => projectIds.includes(p.id))
+      : allProjects;
+
+  const projectIdSet = new Set(selectedProjects.map((p) => p.id));
+  const ownVoiceIdSet = new Set(
+    selectedProjects
+      .map((p) => p.ownVoiceClipId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+  );
+
+  // Include own voice clips linked to exported projects + cached TTS clips linked to them (up to 45MB raw audio cap for JSON safety)
+  const relevantClips = allClips.filter(
+    (clip) =>
+      ownVoiceIdSet.has(clip.id) ||
+      (clip.projectId ? projectIdSet.has(clip.projectId) : false)
+  );
+
+  const serializedClips: SerializedAudioClipBackup[] = [];
+  let runningAudioBytes = 0;
+  const MAX_BACKUP_AUDIO_BYTES = 45 * 1024 * 1024;
+
+  for (const clip of relevantClips) {
+    if (!clip.bytes || clip.bytes.byteLength === 0) continue;
+    if (runningAudioBytes + clip.bytes.byteLength > MAX_BACKUP_AUDIO_BYTES) {
+      continue;
+    }
+    runningAudioBytes += clip.bytes.byteLength;
+    serializedClips.push({
+      id: clip.id,
+      kind: clip.kind,
+      projectId: clip.projectId,
+      voiceName: clip.voiceName,
+      modelUsed: clip.modelUsed,
+      textHash: clip.textHash,
+      mimeType: clip.mimeType,
+      base64Data: arrayBufferToBase64(clip.bytes),
+      durationSec: clip.durationSec,
+      createdAt: clip.createdAt,
+    });
+  }
+
+  return {
+    format: 'jexra-backup',
+    version: 1,
+    exportedAt: Date.now(),
+    includesApiKey: false,
+    projects: selectedProjects,
+    savedStyles,
+    audioClips: serializedClips,
+  };
+}
+
+export async function importProjectsBackupBundle(rawInput: unknown): Promise<{
+  importedProjects: number;
+  importedStyles: number;
+  importedAudioClips: number;
+}> {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    throw new Error(STRINGS.settings.backupImportInvalid);
+  }
+
+  const root = rawInput as Record<string, unknown>;
+  if (root.format !== 'jexra-backup' || root.version !== 1) {
+    throw new Error(STRINGS.settings.backupImportInvalid);
+  }
+  if (!Array.isArray(root.projects)) {
+    throw new Error(STRINGS.settings.backupImportInvalid);
+  }
+
+  const validProjects: VideoProject[] = [];
+  for (const entry of root.projects) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const p = entry as Record<string, unknown>;
+    if (typeof p.id !== 'string' || !p.id.trim()) continue;
+    if (typeof p.script !== 'string') continue;
+
+    const rawOpts =
+      p.options && typeof p.options === 'object'
+        ? (p.options as Record<string, unknown>)
+        : {};
+    const defaults = createDefaultProjectOptions();
+    const lengthVal =
+      rawOpts.length === '15s' ||
+      rawOpts.length === '30s' ||
+      rawOpts.length === '60s' ||
+      rawOpts.length === '180s'
+        ? rawOpts.length
+        : defaults.length;
+    const aspectVal =
+      rawOpts.aspectRatio === '9:16' ||
+      rawOpts.aspectRatio === '16:9' ||
+      rawOpts.aspectRatio === '1:1'
+        ? rawOpts.aspectRatio
+        : defaults.aspectRatio;
+    const styleVal =
+      rawOpts.style === 'Minimal' ||
+      rawOpts.style === 'Bold' ||
+      rawOpts.style === 'Cinematic' ||
+      rawOpts.style === 'Explainer'
+        ? rawOpts.style
+        : defaults.style;
+
+    const options: ProjectOptions = {
+      voice: typeof rawOpts.voice === 'boolean' ? rawOpts.voice : defaults.voice,
+      soundEffects:
+        typeof rawOpts.soundEffects === 'boolean'
+          ? rawOpts.soundEffects
+          : defaults.soundEffects,
+      subtitles:
+        typeof rawOpts.subtitles === 'boolean'
+          ? rawOpts.subtitles
+          : defaults.subtitles,
+      smartText:
+        typeof rawOpts.smartText === 'boolean'
+          ? rawOpts.smartText
+          : defaults.smartText,
+      aspectRatio: aspectVal,
+      resolution: rawOpts.resolution === '1080p' ? '1080p' : '720p',
+      length: lengthVal,
+      style: styleVal,
+      engine: 'Canvas',
+    };
+
+    const refStyle = sanitizeStyleProfileInput(p.referenceStyle) ?? undefined;
+    const validatedPlan = p.scenePlan
+      ? validateScenePlan(p.scenePlan).plan
+      : undefined;
+    if (validatedPlan && refStyle && !validatedPlan.styleProfile) {
+      validatedPlan.styleProfile = refStyle;
+    }
+
+    validProjects.push({
+      id: p.id.trim().slice(0, 80),
+      title:
+        typeof p.title === 'string' && p.title.trim()
+          ? p.title.trim().slice(0, 100)
+          : deriveProjectTitle(p.script),
+      script: p.script,
+      options,
+      scenePlan: validatedPlan,
+      planSource: p.planSource === 'generated' ? 'generated' : 'sample',
+      generatedWithModel:
+        typeof p.generatedWithModel === 'string'
+          ? p.generatedWithModel.slice(0, 80)
+          : undefined,
+      referenceStyle: refStyle,
+      voiceMode: p.voiceMode === 'own' ? 'own' : 'ai',
+      voiceName:
+        typeof p.voiceName === 'string' ? p.voiceName.slice(0, 60) : undefined,
+      subtitleOffsetSec: Number.isFinite(Number(p.subtitleOffsetSec))
+        ? Math.max(-2.5, Math.min(2.5, Number(p.subtitleOffsetSec)))
+        : undefined,
+      ownVoiceClipId:
+        typeof p.ownVoiceClipId === 'string'
+          ? p.ownVoiceClipId.slice(0, 100)
+          : undefined,
+      ownVoiceDurationSec: Number.isFinite(Number(p.ownVoiceDurationSec))
+        ? Number(p.ownVoiceDurationSec)
+        : undefined,
+      ownVoiceTranscript: Array.isArray(p.ownVoiceTranscript)
+        ? p.ownVoiceTranscript.filter(
+            (seg): seg is { startSec: number; endSec: number; text: string } =>
+              Boolean(seg && typeof seg === 'object') &&
+              Number.isFinite(Number((seg as Record<string, unknown>).startSec)) &&
+              Number.isFinite(Number((seg as Record<string, unknown>).endSec)) &&
+              typeof (seg as Record<string, unknown>).text === 'string'
+          )
+        : undefined,
+      createdAt: Number(p.createdAt) || Date.now(),
+      updatedAt: Number(p.updatedAt) || Date.now(),
+    });
+  }
+
+  const validStyles: ReferenceStyleProfile[] = Array.isArray(root.savedStyles)
+    ? root.savedStyles
+        .map((s) => sanitizeStyleProfileInput(s))
+        .filter((s): s is ReferenceStyleProfile => s !== null)
+    : [];
+
+  const validClips: AudioClipRecord[] = [];
+  if (Array.isArray(root.audioClips)) {
+    for (const rawClip of root.audioClips) {
+      if (!rawClip || typeof rawClip !== 'object' || Array.isArray(rawClip)) {
+        continue;
+      }
+      const c = rawClip as Record<string, unknown>;
+      if (
+        typeof c.id !== 'string' ||
+        !c.id.trim() ||
+        typeof c.base64Data !== 'string' ||
+        !c.base64Data
+      ) {
+        continue;
+      }
+      try {
+        const bytes = base64ToArrayBuffer(c.base64Data);
+        if (bytes.byteLength === 0) continue;
+        validClips.push({
+          id: c.id.trim().slice(0, 120),
+          kind: c.kind === 'own' ? 'own' : 'tts',
+          projectId:
+            typeof c.projectId === 'string'
+              ? c.projectId.slice(0, 80)
+              : undefined,
+          voiceName:
+            typeof c.voiceName === 'string'
+              ? c.voiceName.slice(0, 60)
+              : undefined,
+          modelUsed:
+            typeof c.modelUsed === 'string'
+              ? c.modelUsed.slice(0, 80)
+              : undefined,
+          textHash:
+            typeof c.textHash === 'string' ? c.textHash.slice(0, 80) : undefined,
+          mimeType:
+            typeof c.mimeType === 'string' && c.mimeType.startsWith('audio/')
+              ? c.mimeType
+              : 'audio/wav',
+          bytes,
+          durationSec: Math.max(0.1, Number(c.durationSec) || 1),
+          createdAt: Number(c.createdAt) || Date.now(),
+        });
+      } catch {
+        // skip corrupted base64 entry
+      }
+    }
+  }
+
+  if (validProjects.length === 0 && validStyles.length === 0) {
+    throw new Error(STRINGS.settings.backupImportInvalid);
+  }
+
+  await Promise.all([
+    ...validProjects.map((p) => saveProject(p)),
+    ...validStyles.map((s) => saveStyleProfile(s)),
+    ...validClips.map((c) => putAudioClip(c)),
+  ]);
+
+  return {
+    importedProjects: validProjects.length,
+    importedStyles: validStyles.length,
+    importedAudioClips: validClips.length,
+  };
 }
 
 export function createDefaultAppSettings(): AppSettingsRecord {

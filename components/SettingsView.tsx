@@ -1,15 +1,18 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Download,
   Eye,
   EyeOff,
+  HardDrive,
   KeyRound,
   Loader2,
   ShieldAlert,
   Trash2,
+  Upload,
   WifiOff,
   XCircle,
 } from 'lucide-react';
@@ -19,21 +22,35 @@ import {
   loadDecryptedApiKey,
   saveEncryptedApiKey,
 } from '@/lib/crypto';
-import { formatRelativeTimeBn } from '@/lib/db';
+import {
+  clearCachedTtsAudioClips,
+  estimateAppStorage,
+  exportProjectsBackupBundle,
+  formatRelativeTimeBn,
+  importProjectsBackupBundle,
+} from '@/lib/db';
+import { formatBytesCompact } from '@/lib/export-video';
 import { testGeminiApiKey } from '@/lib/gemini-key';
 import { TEXT_MODELS, VOICE_MODELS, type ModelConfigItem } from '@/lib/models';
 import { STRINGS } from '@/lib/strings';
-import type { AppSettingsRecord, KeyTestStatus } from '@/lib/types';
+import type {
+  AppSettingsRecord,
+  KeyTestStatus,
+  StorageUsageSummary,
+} from '@/lib/types';
 import ConfirmDialog from './ConfirmDialog';
+import PWAInstallButton from './PWAInstallButton';
 
 interface SettingsViewProps {
   settings: AppSettingsRecord;
   onUpdateSettings: (nextSettings: AppSettingsRecord) => Promise<void>;
+  onImportedBackup: () => Promise<void>;
 }
 
 export default function SettingsView({
   settings,
   onUpdateSettings,
+  onImportedBackup,
 }: SettingsViewProps) {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [hasSavedKey, setHasSavedKey] = useState(false);
@@ -45,6 +62,17 @@ export default function SettingsView({
     text: string;
   } | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+
+  const [storageStats, setStorageStats] = useState<StorageUsageSummary | null>(
+    null
+  );
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [clearCacheConfirmOpen, setClearCacheConfirmOpen] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const webCryptoSupported = isWebCryptoAvailable();
 
@@ -68,10 +96,25 @@ export default function SettingsView({
         if (active) setKeyLoaded(true);
       });
 
+    estimateAppStorage()
+      .then((summary) => {
+        if (active) setStorageStats(summary);
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
     };
   }, []);
+
+  const refreshStorageStats = async () => {
+    try {
+      const summary = await estimateAppStorage();
+      setStorageStats(summary);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleSaveKey = async () => {
     setActionNotice(null);
@@ -151,6 +194,88 @@ export default function SettingsView({
       type: 'success',
       text: STRINGS.settings.keyDeletedSuccess,
     });
+  };
+
+  const handleExportBackup = async () => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    setBackupNotice(null);
+    try {
+      const bundle = await exportProjectsBackupBundle();
+      const json = JSON.stringify(bundle, null, 2);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const dateSlug = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `jexra-backup-${dateSlug}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      setBackupNotice({
+        type: 'success',
+        text: STRINGS.settings.backupExportSuccess,
+      });
+    } catch {
+      setBackupNotice({
+        type: 'error',
+        text: STRINGS.generation.errorGeneric,
+      });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleImportBackupFile = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || backupBusy) return;
+
+    setBackupBusy(true);
+    setBackupNotice(null);
+    try {
+      const rawText = await file.text();
+      const parsed: unknown = JSON.parse(rawText);
+      const result = await importProjectsBackupBundle(parsed);
+      await onImportedBackup();
+      await refreshStorageStats();
+      setBackupNotice({
+        type: 'success',
+        text: `${STRINGS.settings.backupImportSuccessPrefix} ${result.importedProjects}টি প্রজেক্ট, ${result.importedStyles}টি স্টাইল, ${result.importedAudioClips}টি অডিও।`,
+      });
+    } catch {
+      setBackupNotice({
+        type: 'error',
+        text: STRINGS.settings.backupImportInvalid,
+      });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleConfirmClearAudioCache = async () => {
+    setClearCacheConfirmOpen(false);
+    if (backupBusy) return;
+    setBackupBusy(true);
+    setBackupNotice(null);
+    try {
+      await clearCachedTtsAudioClips();
+      await refreshStorageStats();
+      setBackupNotice({
+        type: 'success',
+        text: STRINGS.settings.cacheClearedSuccess,
+      });
+    } catch {
+      setBackupNotice({
+        type: 'error',
+        text: STRINGS.generation.errorGeneric,
+      });
+    } finally {
+      setBackupBusy(false);
+    }
   };
 
   const renderModelRow = (
@@ -497,6 +622,126 @@ export default function SettingsView({
               )}
             </div>
           </div>
+
+          {/* Backup & Storage */}
+          <div className="rounded-2xl border border-white/[0.08] bg-[#141721] p-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-[#F3F4F8]">
+                  {STRINGS.settings.backupSectionTitle}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-[#A1A7B8]">
+                  {STRINGS.settings.backupSectionDesc}
+                </p>
+              </div>
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#1B1F2C] text-[#8A87FA]">
+                <HardDrive className="h-5 w-5" aria-hidden="true" />
+              </div>
+            </div>
+
+            {storageStats ? (
+              <div className="mt-4 grid grid-cols-2 gap-2.5 text-xs tabular-nums">
+                <div className="rounded-xl border border-white/[0.07] bg-[#0E1119] px-3 py-2.5">
+                  <p className="text-[11px] text-[#6F7689]">
+                    {STRINGS.settings.storageUsedLabel}
+                  </p>
+                  <p className="mt-0.5 font-semibold text-[#F3F4F8]">
+                    {storageStats.usageBytes !== null
+                      ? formatBytesCompact(storageStats.usageBytes)
+                      : '—'}
+                    {storageStats.quotaBytes !== null
+                      ? ` / ${formatBytesCompact(storageStats.quotaBytes)}`
+                      : ''}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-white/[0.07] bg-[#0E1119] px-3 py-2.5">
+                  <p className="text-[11px] text-[#6F7689]">
+                    {STRINGS.settings.storageProjectsCountLabel}
+                  </p>
+                  <p className="mt-0.5 font-semibold text-[#F3F4F8]">
+                    {storageStats.projectCount}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-white/[0.07] bg-[#0E1119] px-3 py-2.5">
+                  <p className="text-[11px] text-[#6F7689]">
+                    {STRINGS.settings.storageAudioCacheLabel}
+                  </p>
+                  <p className="mt-0.5 font-semibold text-[#F3F4F8]">
+                    {storageStats.ttsClipCount} ·{' '}
+                    {formatBytesCompact(storageStats.ttsBytes)}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-white/[0.07] bg-[#0E1119] px-3 py-2.5">
+                  <p className="text-[11px] text-[#6F7689]">
+                    {STRINGS.settings.storageOwnVoiceLabel}
+                  </p>
+                  <p className="mt-0.5 font-semibold text-[#F3F4F8]">
+                    {storageStats.ownClipCount} ·{' '}
+                    {formatBytesCompact(storageStats.ownBytes)}
+                  </p>
+                </div>
+              </div>
+            ) : null}
+
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void handleImportBackupFile(e)}
+              className="hidden"
+            />
+
+            <div className="mt-4 flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={() => void handleExportBackup()}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#7A77F8] disabled:opacity-50 whitespace-nowrap"
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+                <span>{STRINGS.settings.exportBackupBtn}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={() => importInputRef.current?.click()}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-4 text-xs font-medium text-[#F3F4F8] transition-colors duration-150 hover:bg-[#252B3D] disabled:opacity-50 whitespace-nowrap"
+              >
+                <Upload className="h-4 w-4 text-[#8A87FA]" aria-hidden="true" />
+                <span>{STRINGS.settings.importBackupBtn}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={backupBusy || (storageStats?.ttsClipCount ?? 0) === 0}
+              onClick={() => setClearCacheConfirmOpen(true)}
+              className="mt-2.5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-[#10131C] px-4 text-xs font-medium text-[#A1A7B8] transition-colors duration-150 hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{STRINGS.settings.clearAudioCacheBtn}</span>
+            </button>
+
+            {backupNotice ? (
+              <div
+                role="status"
+                className={`mt-3 flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  backupNotice.type === 'success'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    : 'border-red-500/30 bg-red-500/10 text-red-300'
+                }`}
+              >
+                <span>{backupNotice.text}</span>
+              </div>
+            ) : null}
+          </div>
+
+          {/* PWA Install Card */}
+          <PWAInstallButton />
         </section>
       </div>
 
@@ -508,6 +753,16 @@ export default function SettingsView({
         cancelLabel={STRINGS.home.cancel}
         onConfirm={handleConfirmDeleteKey}
         onCancel={() => setDeleteConfirmOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={clearCacheConfirmOpen}
+        title={STRINGS.settings.clearAudioCacheConfirmTitle}
+        body={STRINGS.settings.clearAudioCacheConfirmBody}
+        confirmLabel={STRINGS.home.confirmDelete}
+        cancelLabel={STRINGS.home.cancel}
+        onConfirm={() => void handleConfirmClearAudioCache()}
+        onCancel={() => setClearCacheConfirmOpen(false)}
       />
     </div>
   );

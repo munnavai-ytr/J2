@@ -32,7 +32,8 @@ function drawSubtitleOverlay(
   text: string,
   width: number,
   height: number,
-  aspect: ScenePlan['aspect']
+  aspect: ScenePlan['aspect'],
+  styleProfile?: ScenePlan['styleProfile']
 ): void {
   const clean = text.trim();
   if (!clean) return;
@@ -56,24 +57,48 @@ function drawSubtitleOverlay(
     widestLine = Math.max(widestLine, ctx.measureText(line).width);
   }
 
+  const look = styleProfile?.preferredSubtitleLook ?? 'dark_pill';
+  const accentColor = styleProfile?.colors.accent ?? '#6D6AF6';
+  const textColor = styleProfile?.colors.textPrimary ?? '#F3F4F8';
+
   const padX = Math.max(12, Math.round(fontSize * 0.72));
   const padY = Math.max(7, Math.round(fontSize * 0.42));
-  const boxW = Math.min(width * 0.9, widestLine + padX * 2);
+  const boxW =
+    look === 'minimal_bar'
+      ? Math.min(width * 0.94, widestLine + padX * 2.4)
+      : Math.min(width * 0.9, widestLine + padX * 2);
   const boxH = lines.length * lineHeight + padY * 2;
 
   const bottomMargin = height * (aspect === '9:16' ? 0.055 : 0.045);
   const boxX = Math.round((width - boxW) / 2);
   const boxY = Math.round(height - bottomMargin - boxH);
 
-  ctx.fillStyle = 'rgba(10, 12, 18, 0.8)';
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-  ctx.lineWidth = Math.max(1, minDim * 0.002);
+  ctx.fillStyle =
+    look === 'minimal_bar'
+      ? 'rgba(8, 10, 16, 0.65)'
+      : 'rgba(10, 12, 18, 0.84)';
+  ctx.strokeStyle =
+    look === 'accent_outline'
+      ? accentColor
+      : look === 'minimal_bar'
+        ? 'rgba(255, 255, 255, 0.06)'
+        : 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth =
+    look === 'accent_outline'
+      ? Math.max(1.5, minDim * 0.003)
+      : Math.max(1, minDim * 0.002);
+
+  const cornerRadius =
+    look === 'minimal_bar'
+      ? Math.max(6, fontSize * 0.2)
+      : Math.max(10, fontSize * 0.45);
+
   ctx.beginPath();
-  ctx.roundRect(boxX, boxY, boxW, boxH, Math.max(10, fontSize * 0.45));
+  ctx.roundRect(boxX, boxY, boxW, boxH, cornerRadius);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = '#F3F4F8';
+  ctx.fillStyle = textColor;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
   const startY = boxY + padY + fontSize * 0.88;
@@ -158,6 +183,7 @@ export class Canvas2DRenderer implements VideoRenderer {
           scene: prevRange.scene,
           sceneIndex: prevRange.index,
           style: plan.style,
+          styleProfile: plan.styleProfile,
           aspect: plan.aspect,
           width,
           height,
@@ -173,6 +199,7 @@ export class Canvas2DRenderer implements VideoRenderer {
           scene: active.scene,
           sceneIndex: active.index,
           style: plan.style,
+          styleProfile: plan.styleProfile,
           aspect: plan.aspect,
           width,
           height,
@@ -231,6 +258,7 @@ export class Canvas2DRenderer implements VideoRenderer {
         scene: active.scene,
         sceneIndex: active.index,
         style: plan.style,
+        styleProfile: plan.styleProfile,
         aspect: plan.aspect,
         width,
         height,
@@ -244,7 +272,14 @@ export class Canvas2DRenderer implements VideoRenderer {
     if (subtitles) {
       const cueText = getSubtitleTextAtTime(subtitleCues, clampedTime);
       if (cueText) {
-        drawSubtitleOverlay(ctx, cueText, width, height, plan.aspect);
+        drawSubtitleOverlay(
+          ctx,
+          cueText,
+          width,
+          height,
+          plan.aspect,
+          plan.styleProfile
+        );
       }
     }
   }

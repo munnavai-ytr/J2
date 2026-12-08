@@ -6,6 +6,8 @@ import {
   Mp4OutputFormat,
   Output,
   Quality,
+  StreamTarget,
+  type StreamTargetChunk,
   VideoSample,
   VideoSampleSource,
   WebMOutputFormat,
@@ -31,6 +33,70 @@ export class AudioExportFailedError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'AudioExportFailedError';
+  }
+}
+
+export class TabHiddenExportError extends Error {
+  constructor(message = STRINGS.export.tabHiddenError) {
+    super(message);
+    this.name = 'TabHiddenExportError';
+  }
+}
+
+const OPFS_TEMP_PREFIX = 'jexra-export-';
+
+export async function cleanupOpfsExportTemps(): Promise<void> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.storage ||
+    typeof navigator.storage.getDirectory !== 'function'
+  ) {
+    return;
+  }
+  try {
+    const root = await navigator.storage.getDirectory();
+    const entriesFn = (
+      root as unknown as {
+        entries?: () => AsyncIterable<[string, FileSystemHandle]>;
+      }
+    ).entries;
+    if (typeof entriesFn !== 'function') return;
+    const toRemove: string[] = [];
+    for await (const [name] of entriesFn.call(root)) {
+      if (name.startsWith(OPFS_TEMP_PREFIX)) {
+        toRemove.push(name);
+      }
+    }
+    await Promise.all(
+      toRemove.map((name) => root.removeEntry(name).catch(() => {}))
+    );
+  } catch {
+    // Ignore OPFS cleanup failure
+  }
+}
+
+async function probeOpfsWritableSupport(): Promise<boolean> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.storage ||
+    typeof navigator.storage.getDirectory !== 'function'
+  ) {
+    return false;
+  }
+  const probeName = '__jexra_opfs_probe__.tmp';
+  try {
+    const root = await navigator.storage.getDirectory();
+    const handle = await root.getFileHandle(probeName, { create: true });
+    if (typeof handle.createWritable !== 'function') {
+      await root.removeEntry(probeName).catch(() => {});
+      return false;
+    }
+    const writer = await handle.createWritable();
+    await writer.close();
+    await root.removeEntry(probeName).catch(() => {});
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -79,6 +145,10 @@ export async function detectExportCapabilities(
       webmWebCodecsSupported: false,
       webmFallbackSupported: false,
       webmMimeType: null,
+      opfsSupported: false,
+      estimatedAvailableBytes: null,
+      isLowEndDevice: false,
+      recommendedMaxResolution: '720p',
     };
   }
 
@@ -148,6 +218,28 @@ export async function detectExportCapabilities(
   }
 
   const webmMimeType = pickSupportedWebmMimeType(true);
+  const [opfsSupported, estimatedAvailableBytes] = await Promise.all([
+    probeOpfsWritableSupport(),
+    (async () => {
+      try {
+        if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+          const est = await navigator.storage.estimate();
+          if (typeof est.quota === 'number' && typeof est.usage === 'number') {
+            return Math.max(0, est.quota - est.usage);
+          }
+        }
+      } catch {
+        // ignore
+      }
+      return null;
+    })(),
+  ]);
+
+  const navWithMem = navigator as Navigator & { deviceMemory?: number };
+  const isLowEndDevice =
+    (typeof navWithMem.deviceMemory === 'number' && navWithMem.deviceMemory <= 4) ||
+    (typeof navigator.hardwareConcurrency === 'number' &&
+      navigator.hardwareConcurrency <= 4);
 
   return {
     checked: true,
@@ -158,6 +250,10 @@ export async function detectExportCapabilities(
     webmWebCodecsSupported,
     webmFallbackSupported: webmMimeType !== null,
     webmMimeType,
+    opfsSupported,
+    estimatedAvailableBytes,
+    isLowEndDevice,
+    recommendedMaxResolution: isLowEndDevice ? '720p' : '1080p',
   };
 }
 
@@ -201,6 +297,7 @@ export type RunExportResult =
       blob: Blob;
       fileName: string;
       hasAudio: boolean;
+      usedOpfs: boolean;
     };
 
 export async function exportScenePlanVideo(
@@ -223,6 +320,7 @@ export async function exportScenePlanVideo(
     onProgress,
   } = params;
 
+  await cleanupOpfsExportTemps();
   await ensureCanvasFontsLoaded();
   if (signal.aborted) {
     return { status: 'canceled' };
@@ -275,6 +373,26 @@ export async function exportScenePlanVideo(
     return { status: 'canceled' };
   }
 
+  // Internal abort controller linking user abort + tab hidden abort
+  const internalController = new AbortController();
+  let tabHiddenAborted = false;
+
+  const onExternalAbort = () => internalController.abort();
+  signal.addEventListener('abort', onExternalAbort, { once: true });
+
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      tabHiddenAborted = true;
+      internalController.abort();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    if (document.hidden) {
+      throw new TabHiddenExportError();
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+
   const useMp4Video =
     resolution === '1080p'
       ? capabilities.mp4Supported1080p
@@ -282,9 +400,11 @@ export async function exportScenePlanVideo(
 
   const wakeLock = await acquireWakeLock();
   try {
-    // 1. H.264 MP4 + optional AAC Audio via Mediabunny WebCodecs
+    let result: RunExportResult;
+
+    // 1. H.264 MP4 + optional AAC Audio via Mediabunny WebCodecs (OPFS streaming when available)
     if (useMp4Video && (!mixedAudioBuffer || capabilities.aacSupported)) {
-      return await exportWithMediabunny({
+      result = await exportWithMediabunny({
         format: 'mp4',
         plan,
         resolution,
@@ -292,13 +412,12 @@ export async function exportScenePlanVideo(
         subtitles,
         subtitleCues,
         audioBuffer: mixedAudioBuffer,
-        signal,
+        preferOpfs: capabilities.opfsSupported,
+        signal: internalController.signal,
         onProgress,
       });
-    }
-
-    // 2. WebM + Opus Audio via Mediabunny WebCodecs when AAC is unsupported or AVC unsupported
-    if (mixedAudioBuffer && capabilities.webmWebCodecsSupported) {
+    } else if (mixedAudioBuffer && capabilities.webmWebCodecsSupported) {
+      // 2. WebM + Opus Audio via Mediabunny WebCodecs
       const dim = getExportDimensions(plan.aspect, '720p');
       const okVp9 = await canEncodeVideo('vp9', {
         width: dim.width,
@@ -307,7 +426,7 @@ export async function exportScenePlanVideo(
         quality: new Quality({ quality: 'high' }),
       }).catch(() => false);
 
-      return await exportWithMediabunny({
+      result = await exportWithMediabunny({
         format: 'webm',
         webmVideoCodec: okVp9 ? 'vp9' : 'vp8',
         plan,
@@ -316,14 +435,13 @@ export async function exportScenePlanVideo(
         subtitles,
         subtitleCues,
         audioBuffer: mixedAudioBuffer,
-        signal,
+        preferOpfs: capabilities.opfsSupported,
+        signal: internalController.signal,
         onProgress,
       });
-    }
-
-    // 3. MediaRecorder WebM fallback (with AudioContext MediaStreamAudioDestinationNode if mixedAudioBuffer exists)
-    if (capabilities.webmFallbackSupported && capabilities.webmMimeType) {
-      return await exportWebmWithMediaRecorder({
+    } else if (capabilities.webmFallbackSupported && capabilities.webmMimeType) {
+      // 3. MediaRecorder WebM fallback
+      result = await exportWebmWithMediaRecorder({
         plan,
         resolution: capabilities.mp4Supported720p ? resolution : '720p',
         mimeType: capabilities.webmMimeType,
@@ -331,26 +449,88 @@ export async function exportScenePlanVideo(
         subtitles,
         subtitleCues,
         audioBuffer: mixedAudioBuffer,
-        signal,
+        signal: internalController.signal,
         onProgress,
       });
-    }
-
-    if (mixedAudioBuffer && !allowSilentFallback) {
+    } else if (mixedAudioBuffer && !allowSilentFallback) {
       throw new AudioExportFailedError(
         'এই ব্রাউজারে অডিও সহ ভিডিও এনকোডিং (AAC বা Opus) সমর্থিত নয়।'
       );
+    } else {
+      throw new Error(STRINGS.export.unsupportedBody);
     }
 
-    throw new Error(STRINGS.export.unsupportedBody);
+    if (tabHiddenAborted) {
+      await cleanupOpfsExportTemps();
+      throw new TabHiddenExportError();
+    }
+
+    return result;
+  } catch (err) {
+    if (tabHiddenAborted) {
+      await cleanupOpfsExportTemps();
+      throw new TabHiddenExportError();
+    }
+    throw err;
   } finally {
     mixedAudioBuffer = null;
+    signal.removeEventListener('abort', onExternalAbort);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
     try {
       await wakeLock?.release();
     } catch {
       // Ignore wakeLock release errors
     }
   }
+}
+
+async function createOpfsStreamTarget(fileName: string): Promise<{
+  target: StreamTarget;
+  readFinalBlob: (mime: string) => Promise<Blob>;
+  cleanupTemp: () => Promise<void>;
+}> {
+  const root = await navigator.storage.getDirectory();
+  const handle = await root.getFileHandle(fileName, { create: true });
+  const opfsWriter = await handle.createWritable();
+
+  const writable = new WritableStream<StreamTargetChunk>({
+    write(chunk) {
+      return opfsWriter.write({
+        type: 'write',
+        position: chunk.position,
+        data: chunk.data,
+      });
+    },
+    close() {
+      return opfsWriter.close();
+    },
+    abort(reason) {
+      return opfsWriter.abort(reason).catch(() => {});
+    },
+  });
+
+  const target = new StreamTarget(writable, {
+    chunked: true,
+    chunkSize: 2 * 1024 * 1024,
+  });
+
+  return {
+    target,
+    readFinalBlob: async (mime: string) => {
+      const file = await handle.getFile();
+      return file.slice(0, file.size, mime);
+    },
+    cleanupTemp: async () => {
+      try {
+        await opfsWriter.abort().catch(() => {});
+      } catch {
+        // already closed
+      }
+      await root.removeEntry(fileName).catch(() => {});
+    },
+  };
 }
 
 async function exportWithMediabunny(params: {
@@ -362,6 +542,7 @@ async function exportWithMediabunny(params: {
   subtitles: boolean;
   subtitleCues?: SubtitleCue[];
   audioBuffer: AudioBuffer | null;
+  preferOpfs: boolean;
   signal: AbortSignal;
   onProgress: (percent: number) => void;
 }): Promise<RunExportResult> {
@@ -373,6 +554,7 @@ async function exportWithMediabunny(params: {
     smartText,
     subtitles,
     subtitleCues,
+    preferOpfs,
     signal,
     onProgress,
   } = params;
@@ -402,10 +584,29 @@ async function exportWithMediabunny(params: {
     throw new Error('Canvas 2D context unavailable');
   }
 
-  const target = new BufferTarget();
+  let opfsSession: Awaited<ReturnType<typeof createOpfsStreamTarget>> | null = null;
+  let bufferTarget: BufferTarget | null = null;
+  let usedOpfs = false;
+
+  if (preferOpfs) {
+    try {
+      opfsSession = await createOpfsStreamTarget(
+        `${OPFS_TEMP_PREFIX}${Date.now()}.${format}`
+      );
+      usedOpfs = true;
+    } catch {
+      opfsSession = null;
+      usedOpfs = false;
+    }
+  }
+
+  if (!opfsSession) {
+    bufferTarget = new BufferTarget();
+  }
+
   const output = new Output({
     format: format === 'mp4' ? new Mp4OutputFormat() : new WebMOutputFormat(),
-    target,
+    target: opfsSession ? opfsSession.target : bufferTarget!,
   });
 
   const videoSource = new VideoSampleSource({
@@ -440,6 +641,7 @@ async function exportWithMediabunny(params: {
     for (let frameIndex = 0; frameIndex < totalFrames; frameIndex++) {
       if (signal.aborted) {
         await output.cancel().catch(() => {});
+        await opfsSession?.cleanupTemp();
         return { status: 'canceled' };
       }
 
@@ -475,34 +677,44 @@ async function exportWithMediabunny(params: {
 
     if (signal.aborted) {
       await output.cancel().catch(() => {});
+      await opfsSession?.cleanupTemp();
       return { status: 'canceled' };
     }
 
     videoSource.close();
     await output.finalize();
 
-    const buffer = target.buffer;
-    if (!buffer || buffer.byteLength === 0) {
+    const mime = format === 'mp4' ? 'video/mp4' : 'video/webm';
+    let blob: Blob;
+
+    if (opfsSession) {
+      blob = await opfsSession.readFinalBlob(mime);
+    } else {
+      const buffer = bufferTarget?.buffer;
+      if (!buffer || buffer.byteLength === 0) {
+        throw new Error(STRINGS.export.emptyFileError);
+      }
+      blob = new Blob([buffer], { type: mime });
+    }
+
+    if (blob.size === 0) {
+      await opfsSession?.cleanupTemp();
       throw new Error(STRINGS.export.emptyFileError);
     }
 
     onProgress(100);
-    const mime = format === 'mp4' ? 'video/mp4' : 'video/webm';
-    const blob = new Blob([buffer], { type: mime });
-    if (blob.size === 0) {
-      throw new Error(STRINGS.export.emptyFileError);
-    }
-
     return {
       status: 'done',
       format,
       blob,
       fileName: `jexra-${resolution}-${Date.now()}.${format}`,
       hasAudio,
+      usedOpfs,
     };
   } catch (err) {
     audioBuffer = null;
     await output.cancel().catch(() => {});
+    await opfsSession?.cleanupTemp();
     throw err;
   }
 }
@@ -637,6 +849,7 @@ async function exportWebmWithMediaRecorder(params: {
         blob,
         fileName: `jexra-${resolution}-${Date.now()}.webm`,
         hasAudio,
+        usedOpfs: false,
       });
     };
 

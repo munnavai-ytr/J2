@@ -1,5 +1,6 @@
 import type {
   AspectRatio,
+  ReferenceStyleProfile,
   SceneBackground,
   SceneBarDatum,
   ScenePlan,
@@ -8,6 +9,7 @@ import type {
   SceneTemplate,
   SceneTexts,
   SceneTransition,
+  VideoLength,
   VideoStyle,
 } from './types';
 
@@ -444,6 +446,18 @@ export function validateScenePlan(input: unknown): ScenePlanValidationResult {
     };
   });
 
+  const rawStyleProfile = raw.styleProfile as ReferenceStyleProfile | undefined;
+  const styleProfile =
+    rawStyleProfile &&
+    typeof rawStyleProfile === 'object' &&
+    typeof rawStyleProfile.id === 'string' &&
+    rawStyleProfile.colors &&
+    isSafeColor(rawStyleProfile.colors.bgPrimary) &&
+    isSafeColor(rawStyleProfile.colors.bgSecondary) &&
+    isSafeColor(rawStyleProfile.colors.accent)
+      ? rawStyleProfile
+      : undefined;
+
   return {
     plan: {
       version: 1,
@@ -451,6 +465,7 @@ export function validateScenePlan(input: unknown): ScenePlanValidationResult {
       fps: SCENE_PLAN_FPS,
       style,
       scenes: sanitizedScenes,
+      ...(styleProfile ? { styleProfile } : {}),
     },
     warnings,
   };
@@ -502,20 +517,21 @@ export function getExportDimensions(
   };
 }
 
-export function parseVideoLengthSeconds(length: '15s' | '30s' | '60s'): number {
+export function parseVideoLengthSeconds(length: VideoLength): number {
   if (length === '15s') return 15;
   if (length === '60s') return 60;
+  if (length === '180s') return 180;
   return 30;
 }
 
 export function assessScriptLengthFit(
   script: string,
-  targetLength: '15s' | '30s' | '60s'
+  targetLength: VideoLength
 ): {
   status: 'ok' | 'too_short' | 'too_long';
   wordCount: number;
   targetSeconds: number;
-  recommendedLength: '15s' | '30s' | '60s';
+  recommendedLength: VideoLength;
   message: string;
 } {
   const trimmed = script.trim();
@@ -533,13 +549,14 @@ export function assessScriptLengthFit(
       };
     }
     if (wordCount > 48) {
-      const recommendedLength = wordCount <= 100 ? '30s' : '60s';
+      const recommendedLength: VideoLength =
+        wordCount <= 100 ? '30s' : wordCount <= 210 ? '60s' : '180s';
       return {
         status: 'too_long',
         wordCount,
         targetSeconds,
         recommendedLength,
-        message: `${wordCount} শব্দের স্ক্রিপ্টটি ১৫ সেকেন্ডে স্বাচ্ছন্দ্যে পড়ার জন্য বেশ বড়। ${recommendedLength} বেছে নিতে পারেন, অথবা মূল ভাব সংক্ষেপ করে ১৫ সেকেন্ডে তৈরি করতে পারেন।`,
+        message: `${wordCount} শব্দের স্ক্রিপ্টটি ১৫ সেকেন্ডে স্বাচ্ছন্দ্যে পড়ার জন্য বেশ বড়। ${recommendedLength === '180s' ? '3 min' : recommendedLength} বেছে নিতে পারেন, অথবা মূল ভাব সংক্ষেপ করে ১৫ সেকেন্ডে তৈরি করতে পারেন।`,
       };
     }
   } else if (targetLength === '30s') {
@@ -553,17 +570,18 @@ export function assessScriptLengthFit(
       };
     }
     if (wordCount > 100) {
+      const recommendedLength: VideoLength = wordCount <= 210 ? '60s' : '180s';
       return {
         status: 'too_long',
         wordCount,
         targetSeconds,
-        recommendedLength: '60s',
-        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৩০ সেকেন্ডে পড়তে তাড়াহুড়ো হতে পারে। ৬০ সেকেন্ড নিলে প্রতিটি পয়েন্ট পড়ার সুযোগ থাকবে।`,
+        recommendedLength,
+        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৩০ সেকেন্ডে পড়তে তাড়াহুড়ো হতে পারে। ${recommendedLength === '180s' ? '3 min' : '৬০ সেকেন্ড'} নিলে প্রতিটি পয়েন্ট পড়ার সুযোগ থাকবে।`,
       };
     }
-  } else {
+  } else if (targetLength === '60s') {
     if (wordCount < 26) {
-      const recommendedLength = wordCount < 14 ? '15s' : '30s';
+      const recommendedLength: VideoLength = wordCount < 14 ? '15s' : '30s';
       return {
         status: 'too_short',
         wordCount,
@@ -577,8 +595,30 @@ export function assessScriptLengthFit(
         status: 'too_long',
         wordCount,
         targetSeconds,
-        recommendedLength: '60s',
-        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৬০ সেকেন্ডের জন্য খুব দীর্ঘ। চাইলে স্ক্রিপ্ট সংক্ষেপ করতে পারেন, অথবা মূল বিষয়গুলো নিয়ে ৬০ সেকেন্ডের সারসংক্ষেপ বানাতে পারেন।`,
+        recommendedLength: '180s',
+        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৬০ সেকেন্ডের জন্য খুব দীর্ঘ। 3 min বেছে নিলে পুরো স্ক্রিপ্টটি স্বাচ্ছন্দ্যে সাজানো যাবে, অথবা ৬০ সেকেন্ডের সারসংক্ষেপ বানাতে পারেন।`,
+      };
+    }
+  } else {
+    // 180s (3 min)
+    if (wordCount < 75) {
+      const recommendedLength: VideoLength =
+        wordCount < 16 ? '15s' : wordCount < 45 ? '30s' : '60s';
+      return {
+        status: 'too_short',
+        wordCount,
+        targetSeconds,
+        recommendedLength,
+        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৩ মিনিটের ভিডিওর জন্য অনেক ছোট। ${recommendedLength} বেছে নিলে দৃশ্যগুলো আরও প্রাণবন্ত লাগবে।`,
+      };
+    }
+    if (wordCount > 620) {
+      return {
+        status: 'too_long',
+        wordCount,
+        targetSeconds,
+        recommendedLength: '180s',
+        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৩ মিনিটের জন্য বেশ বড়। চাইলে স্ক্রিপ্ট একটু সংক্ষেপ করতে পারেন, অথবা ৩ মিনিটের সারসংক্ষেপ বানাতে পারেন।`,
       };
     }
   }
@@ -828,10 +868,10 @@ export function validateGeneratedScenePlanResponse(
     return { ok: false, errors: ['"scenes" must be an array.'] };
   }
 
-  if (obj.scenes.length < 2 || obj.scenes.length > 18) {
+  if (obj.scenes.length < 2 || obj.scenes.length > 24) {
     return {
       ok: false,
-      errors: [`"scenes" length must be between 2 and 18 (got ${obj.scenes.length}).`],
+      errors: [`"scenes" length must be between 2 and 24 (got ${obj.scenes.length}).`],
     };
   }
 
@@ -995,3 +1035,98 @@ export function adaptSceneTemplate(
     texts: nextTexts,
   };
 }
+
+const REMIX_PALETTES: ReadonlyArray<{
+  primary: string;
+  secondary: string;
+  accent: string;
+}> = [
+  { primary: '#0F1322', secondary: '#1A2138', accent: '#6D6AF6' },
+  { primary: '#101520', secondary: '#1E1A36', accent: '#A78BFA' },
+  { primary: '#0D141F', secondary: '#162438', accent: '#60A5FA' },
+  { primary: '#12121C', secondary: '#231B36', accent: '#EC4899' },
+  { primary: '#0E151B', secondary: '#14262E', accent: '#34D399' },
+];
+
+const TRANSITION_ORDER: readonly SceneTransition[] = [
+  'fade',
+  'slide',
+  'zoom',
+  'wipe',
+];
+
+/**
+ * One-Tap Remix: refreshes visual layout (templates, transitions, dark palette moods)
+ * without altering narration, numbers, core text meaning, or durations.
+ */
+export function remixScenePlanLocally(
+  plan: ScenePlan,
+  remixStep = 1
+): ScenePlan {
+  const step = Math.max(1, Math.round(remixStep));
+  const preferredTransitions =
+    plan.styleProfile?.preferredTransitions?.length
+      ? plan.styleProfile.preferredTransitions
+      : TRANSITION_ORDER;
+
+  const remixedScenes = plan.scenes.map((scene, idx) => {
+    const palette = plan.styleProfile
+      ? {
+          primary:
+            idx % 2 === 0
+              ? plan.styleProfile.colors.bgPrimary
+              : plan.styleProfile.colors.bgSecondary,
+          secondary:
+            idx % 2 === 0
+              ? plan.styleProfile.colors.bgSecondary
+              : plan.styleProfile.colors.bgPrimary,
+          accent: plan.styleProfile.colors.accent,
+        }
+      : REMIX_PALETTES[(idx + step) % REMIX_PALETTES.length];
+
+    const nextTransition =
+      preferredTransitions[(idx + step) % preferredTransitions.length] ?? 'fade';
+
+    let nextTemplate: SceneTemplate = scene.template;
+    const isFirst = idx === 0;
+    const isLast = idx === plan.scenes.length - 1;
+
+    if (isFirst) {
+      nextTemplate = 'kinetic_title';
+    } else if (isLast) {
+      nextTemplate = 'outro';
+    } else if (
+      scene.template === 'kinetic_title' ||
+      scene.template === 'quote' ||
+      scene.template === 'bullet_list'
+    ) {
+      const safeNonNumericCycle: SceneTemplate[] = [
+        'kinetic_title',
+        'bullet_list',
+        'quote',
+      ];
+      const currentPos = safeNonNumericCycle.indexOf(scene.template);
+      nextTemplate =
+        safeNonNumericCycle[(currentPos + 1) % safeNonNumericCycle.length];
+    }
+
+    const adapted = adaptSceneTemplate(scene, nextTemplate);
+
+    return {
+      ...adapted,
+      transition: nextTransition,
+      background: {
+        kind: (idx + step) % 2 === 0 ? ('radial' as const) : ('gradient' as const),
+        primary: palette.primary,
+        secondary: palette.secondary,
+        accent: palette.accent,
+      },
+    };
+  });
+
+  return {
+    ...plan,
+    scenes: remixedScenes,
+  };
+}
+

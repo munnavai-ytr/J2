@@ -9,6 +9,7 @@ import type {
   AspectRatio,
   GenerationProgressState,
   ModelAvailabilityMap,
+  ReferenceStyleProfile,
   ScenePlan,
   ScenePlanItem,
   VideoLength,
@@ -469,14 +470,36 @@ const SYSTEM_INSTRUCTION = [
   '- For dark charcoal canvas backgrounds, use rich dark hex colors in background.primary and background.secondary (e.g. #0E121D to #1E2438) and one accent hex.',
 ].join('\n');
 
+function formatStyleProfileGuidance(styleProfile?: ReferenceStyleProfile): string {
+  if (!styleProfile) return '';
+  return [
+    `REFERENCE VISUAL STYLE PROFILE (match visual mood ONLY — NEVER copy reference logos, text, characters, or footage):`,
+    `- baseStyle: "${styleProfile.mappedStyle}"`,
+    `- palette: primary "${styleProfile.colors.bgPrimary}", secondary "${styleProfile.colors.bgSecondary}", accent "${styleProfile.colors.accent}"`,
+    `- preferredTransitions: ${styleProfile.preferredTransitions.join(', ')}`,
+    `- pacingPerSceneSeconds: ${styleProfile.pacingSec.min}s to ${styleProfile.pacingSec.max}s`,
+    `- motionEnergy: "${styleProfile.motionEnergy}"`,
+  ].join('\n');
+}
+
 function buildFullPlanPrompt(params: {
   script: string;
   style: VideoStyle;
   aspect: AspectRatio;
   targetSeconds: number;
   smartText: boolean;
+  styleProfile?: ReferenceStyleProfile;
+  sectionInfo?: {
+    sectionIndex: number;
+    totalSections: number;
+    sectionScript: string;
+    coveredHeadlines: string[];
+  };
 }): string {
-  const hasNumbers = scriptContainsNumbers(params.script);
+  const sourceText = params.sectionInfo
+    ? params.sectionInfo.sectionScript
+    : params.script;
+  const hasNumbers = scriptContainsNumbers(sourceText);
   const sceneCountHint =
     params.targetSeconds <= 15
       ? '4 to 6'
@@ -484,7 +507,7 @@ function buildFullPlanPrompt(params: {
         ? '6 to 9'
         : '9 to 13';
 
-  return [
+  const lines = [
     `Create a ScenePlan JSON object for this motion-graphics video.`,
     `CONFIGURATION:`,
     `- version: 1`,
@@ -495,11 +518,99 @@ function buildFullPlanPrompt(params: {
     `- recommendedSceneCount: ${sceneCountHint} scenes`,
     `- numericTemplatesAllowed: ${hasNumbers ? 'YES (only using real numbers present in the script)' : 'NO (script has no numbers — DO NOT use big_number or bar_chart)'}`,
     `- smartText: ${params.smartText ? 'ON (set 1 to 2 exact words from each scene texts in highlightWords)' : 'OFF (set highlightWords to [])'}`,
+  ];
+
+  const styleGuide = formatStyleProfileGuidance(params.styleProfile);
+  if (styleGuide) {
+    lines.push('', styleGuide);
+  }
+
+  if (params.sectionInfo) {
+    const { sectionIndex, totalSections, coveredHeadlines } = params.sectionInfo;
+    const roleHint =
+      sectionIndex === 1
+        ? 'OPENING SECTION (Start with a strong kinetic_title hook. Do NOT include a final outro scene yet.)'
+        : sectionIndex === totalSections
+          ? 'FINAL SECTION (Continue smoothly without repeating earlier points, and end with an outro scene.)'
+          : 'MIDDLE SECTION (Continue the narrative seamlessly without repeating the hook or adding an outro.)';
+
+    lines.push(
+      '',
+      `LONG-VIDEO SECTION ${sectionIndex} OF ${totalSections}:`,
+      `- ${roleHint}`,
+      coveredHeadlines.length > 0
+        ? `- ALREADY COVERED HEADLINES (DO NOT repeat these ideas or headlines): ${coveredHeadlines.slice(-12).join(' | ')}`
+        : '- Cover only this part of the script cleanly.'
+    );
+  }
+
+  lines.push(
     ``,
     `<USER_SCRIPT_DATA>`,
-    params.script.trim(),
-    `</USER_SCRIPT_DATA>`,
-  ].join('\n');
+    sourceText.trim(),
+    `</USER_SCRIPT_DATA>`
+  );
+
+  return lines.join('\n');
+}
+
+function splitScriptIntoSections(script: string, sectionCount: number): string[] {
+  const clean = script.trim();
+  if (sectionCount <= 1 || !clean) return [clean];
+
+  // Split by sentences/paragraphs while preserving meaning
+  const units = clean
+    .split(/(?<=[।.!?])\s+|\n+/)
+    .map((u) => u.trim())
+    .filter(Boolean);
+
+  if (units.length < sectionCount) {
+    // Fallback to word-based proportional slicing when script has few sentence breaks
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (words.length < sectionCount * 3) {
+      return Array.from({ length: sectionCount }, () => clean);
+    }
+    const perPart = Math.ceil(words.length / sectionCount);
+    const out: string[] = [];
+    for (let i = 0; i < sectionCount; i++) {
+      const slice = words.slice(i * perPart, (i + 1) * perPart).join(' ');
+      out.push(slice || clean);
+    }
+    return out;
+  }
+
+  const totalChars = units.reduce((acc, u) => acc + u.length, 0);
+  const targetChars = totalChars / sectionCount;
+  const sections: string[] = [];
+  let current: string[] = [];
+  let currentChars = 0;
+
+  for (let i = 0; i < units.length; i++) {
+    const unit = units[i];
+    current.push(unit);
+    currentChars += unit.length;
+    const remainingUnits = units.length - i - 1;
+    const remainingSections = sectionCount - sections.length - 1;
+
+    if (
+      remainingSections > 0 &&
+      currentChars >= targetChars &&
+      remainingUnits >= remainingSections
+    ) {
+      sections.push(current.join(' '));
+      current = [];
+      currentChars = 0;
+    }
+  }
+
+  if (current.length > 0) {
+    sections.push(current.join(' '));
+  }
+
+  while (sections.length < sectionCount) {
+    sections.push(sections[sections.length - 1] ?? clean);
+  }
+  return sections.slice(0, sectionCount);
 }
 
 export interface GenerateScenePlanResult {
@@ -514,6 +625,140 @@ export interface GenerateScenePlanError {
   message: string;
 }
 
+async function generatePlanBlockWithRepair(params: {
+  apiKey: string;
+  models: string[];
+  prompt: string;
+  aspect: AspectRatio;
+  style: VideoStyle;
+  targetSeconds: number;
+  smartText: boolean;
+  validationScript: string;
+  sectionIndex?: number;
+  totalSections?: number;
+  onProgress: (state: GenerationProgressState) => void;
+  signal?: AbortSignal;
+}): Promise<{ ok: true; plan: ScenePlan; modelUsed: string } | { ok: false; message: string }> {
+  const emitProgress = (base: GenerationProgressState) => {
+    const sectionTag =
+      params.sectionIndex && params.totalSections
+        ? `${STRINGS.generation.sectionProgressPrefix} ${params.sectionIndex}/${params.totalSections} — `
+        : '';
+    params.onProgress({
+      ...base,
+      sectionIndex: params.sectionIndex,
+      totalSections: params.totalSections,
+      message:
+        base.message ??
+        (sectionTag &&
+        (base.stage === 'sending' ||
+          base.stage === 'receiving' ||
+          base.stage === 'checking')
+          ? `${sectionTag}${STRINGS.generation.stageDescriptions[base.stage]}`
+          : undefined),
+    });
+  };
+
+  const firstCall = await callWithFallbackAndRetries({
+    apiKey: params.apiKey,
+    models: params.models,
+    systemInstruction: SYSTEM_INSTRUCTION,
+    userPrompt: params.prompt,
+    responseSchema: SCENE_PLAN_RESPONSE_SCHEMA,
+    isRepair: false,
+    onProgress: emitProgress,
+    signal: params.signal,
+  });
+
+  emitProgress({
+    stage: 'checking',
+    activeModel: firstCall.modelUsed,
+    isRepair: false,
+  });
+
+  let firstErrors: string[] = [];
+  try {
+    const parsed = JSON.parse(stripJsonFences(firstCall.rawText));
+    const check = validateGeneratedScenePlanResponse(parsed, {
+      aspect: params.aspect,
+      style: params.style,
+      targetLengthSeconds: params.targetSeconds,
+      smartText: params.smartText,
+      sourceScript: params.validationScript,
+    });
+    if (check.ok) {
+      return {
+        ok: true,
+        plan: check.plan,
+        modelUsed: firstCall.modelUsed,
+      };
+    }
+    firstErrors = check.errors;
+  } catch {
+    firstErrors = ['Response was not valid JSON.'];
+  }
+
+  const repairModels = [
+    firstCall.modelUsed,
+    ...params.models.filter((m) => m !== firstCall.modelUsed),
+  ];
+
+  const repairPrompt = [
+    `Your previous JSON output failed strict schema validation. Fix ONLY these errors and return valid JSON matching the schema:`,
+    `VALIDATION ERRORS:`,
+    ...firstErrors.map((e, idx) => `${idx + 1}. ${e}`),
+    ``,
+    `PREVIOUS OUTPUT:`,
+    firstCall.rawText.slice(0, 4000),
+    ``,
+    `ORIGINAL REQUIREMENTS:`,
+    params.prompt,
+  ].join('\n');
+
+  const repairCall = await callWithFallbackAndRetries({
+    apiKey: params.apiKey,
+    models: repairModels,
+    systemInstruction: SYSTEM_INSTRUCTION,
+    userPrompt: repairPrompt,
+    responseSchema: SCENE_PLAN_RESPONSE_SCHEMA,
+    isRepair: true,
+    onProgress: emitProgress,
+    signal: params.signal,
+  });
+
+  emitProgress({
+    stage: 'checking',
+    activeModel: repairCall.modelUsed,
+    isRepair: true,
+  });
+
+  try {
+    const parsedRepair = JSON.parse(stripJsonFences(repairCall.rawText));
+    const repairCheck = validateGeneratedScenePlanResponse(parsedRepair, {
+      aspect: params.aspect,
+      style: params.style,
+      targetLengthSeconds: params.targetSeconds,
+      smartText: params.smartText,
+      sourceScript: params.validationScript,
+    });
+
+    if (repairCheck.ok) {
+      return {
+        ok: true,
+        plan: repairCheck.plan,
+        modelUsed: repairCall.modelUsed,
+      };
+    }
+  } catch {
+    // Fall through
+  }
+
+  return {
+    ok: false,
+    message: STRINGS.generation.errorInvalidOutputAfterRepair,
+  };
+}
+
 export async function generateScenePlanWithGemini(params: {
   apiKey: string;
   selectedTextModel: string;
@@ -523,6 +768,7 @@ export async function generateScenePlanWithGemini(params: {
   aspect: AspectRatio;
   length: VideoLength;
   smartText: boolean;
+  styleProfile?: ReferenceStyleProfile;
   onProgress: (state: GenerationProgressState) => void;
   signal?: AbortSignal;
 }): Promise<GenerateScenePlanResult | GenerateScenePlanError> {
@@ -543,128 +789,142 @@ export async function generateScenePlanWithGemini(params: {
   }
 
   const targetSeconds = parseVideoLengthSeconds(params.length);
-  const prompt = buildFullPlanPrompt({
-    script: params.script,
-    style: params.style,
-    aspect: params.aspect,
-    targetSeconds,
-    smartText: params.smartText,
-  });
 
   try {
-    const firstCall = await callWithFallbackAndRetries({
+    // Sectioned sequential generation for long videos (> 60s, e.g. 3 min / 180s)
+    if (targetSeconds > 60) {
+      const sectionCount = 3;
+      const sectionTargetSeconds = Math.round(targetSeconds / sectionCount);
+      const scriptSections = splitScriptIntoSections(params.script, sectionCount);
+      const coveredHeadlines: string[] = [];
+      const mergedScenes: ScenePlanItem[] = [];
+      let lastModelUsed = models[0];
+
+      for (let i = 0; i < sectionCount; i++) {
+        const sectionScript = scriptSections[i] ?? params.script;
+        const prompt = buildFullPlanPrompt({
+          script: params.script,
+          style: params.style,
+          aspect: params.aspect,
+          targetSeconds: sectionTargetSeconds,
+          smartText: params.smartText,
+          styleProfile: params.styleProfile,
+          sectionInfo: {
+            sectionIndex: i + 1,
+            totalSections: sectionCount,
+            sectionScript,
+            coveredHeadlines,
+          },
+        });
+
+        const blockResult = await generatePlanBlockWithRepair({
+          apiKey: params.apiKey,
+          models,
+          prompt,
+          aspect: params.aspect,
+          style: params.style,
+          targetSeconds: sectionTargetSeconds,
+          smartText: params.smartText,
+          validationScript: sectionScript,
+          sectionIndex: i + 1,
+          totalSections: sectionCount,
+          onProgress: params.onProgress,
+          signal: params.signal,
+        });
+
+        if (!blockResult.ok) {
+          params.onProgress({
+            stage: 'error',
+            activeModel: lastModelUsed,
+            isRepair: true,
+            message: blockResult.message,
+          });
+          return { ok: false, stage: 'error', message: blockResult.message };
+        }
+
+        lastModelUsed = blockResult.modelUsed;
+        blockResult.plan.scenes.forEach((sc, scIdx) => {
+          coveredHeadlines.push(sc.texts.headline);
+          mergedScenes.push({
+            ...sc,
+            id: `sec${i + 1}-scene-${scIdx + 1}-${Date.now()}`,
+            template:
+              i < sectionCount - 1 && sc.template === 'outro'
+                ? 'kinetic_title'
+                : sc.template,
+          });
+        });
+      }
+
+      const combinedPlan: ScenePlan = {
+        version: 1,
+        aspect: params.aspect,
+        fps: 30,
+        style: params.style,
+        scenes: mergedScenes,
+        ...(params.styleProfile ? { styleProfile: params.styleProfile } : {}),
+      };
+
+      params.onProgress({
+        stage: 'ready',
+        activeModel: lastModelUsed,
+        isRepair: false,
+      });
+
+      return {
+        ok: true,
+        plan: combinedPlan,
+        modelUsed: lastModelUsed,
+      };
+    }
+
+    // Standard single-shot generation for 15s / 30s / 60s
+    const prompt = buildFullPlanPrompt({
+      script: params.script,
+      style: params.style,
+      aspect: params.aspect,
+      targetSeconds,
+      smartText: params.smartText,
+      styleProfile: params.styleProfile,
+    });
+
+    const singleResult = await generatePlanBlockWithRepair({
       apiKey: params.apiKey,
       models,
-      systemInstruction: SYSTEM_INSTRUCTION,
-      userPrompt: prompt,
-      responseSchema: SCENE_PLAN_RESPONSE_SCHEMA,
-      isRepair: false,
-      onProgress: params.onProgress,
-      signal: params.signal,
-    });
-
-    params.onProgress({
-      stage: 'checking',
-      activeModel: firstCall.modelUsed,
-      isRepair: false,
-    });
-
-    let firstErrors: string[] = [];
-    try {
-      const parsed = JSON.parse(stripJsonFences(firstCall.rawText));
-      const check = validateGeneratedScenePlanResponse(parsed, {
-        aspect: params.aspect,
-        style: params.style,
-        targetLengthSeconds: targetSeconds,
-        smartText: params.smartText,
-        sourceScript: params.script,
-      });
-      if (check.ok) {
-        params.onProgress({
-          stage: 'ready',
-          activeModel: firstCall.modelUsed,
-          isRepair: false,
-        });
-        return {
-          ok: true,
-          plan: check.plan,
-          modelUsed: firstCall.modelUsed,
-        };
-      }
-      firstErrors = check.errors;
-    } catch {
-      firstErrors = ['Response was not valid JSON.'];
-    }
-
-    // Send exactly ONE repair request with the validation errors
-    const repairModels = [
-      firstCall.modelUsed,
-      ...models.filter((m) => m !== firstCall.modelUsed),
-    ];
-
-    const repairPrompt = [
-      `Your previous JSON output failed strict schema validation. Fix ONLY these errors and return valid JSON matching the schema:`,
-      `VALIDATION ERRORS:`,
-      ...firstErrors.map((e, idx) => `${idx + 1}. ${e}`),
-      ``,
-      `PREVIOUS OUTPUT:`,
-      firstCall.rawText.slice(0, 4000),
-      ``,
-      `ORIGINAL REQUIREMENTS:`,
       prompt,
-    ].join('\n');
-
-    const repairCall = await callWithFallbackAndRetries({
-      apiKey: params.apiKey,
-      models: repairModels,
-      systemInstruction: SYSTEM_INSTRUCTION,
-      userPrompt: repairPrompt,
-      responseSchema: SCENE_PLAN_RESPONSE_SCHEMA,
-      isRepair: true,
+      aspect: params.aspect,
+      style: params.style,
+      targetSeconds,
+      smartText: params.smartText,
+      validationScript: params.script,
       onProgress: params.onProgress,
       signal: params.signal,
     });
 
-    params.onProgress({
-      stage: 'checking',
-      activeModel: repairCall.modelUsed,
-      isRepair: true,
-    });
-
-    try {
-      const parsedRepair = JSON.parse(stripJsonFences(repairCall.rawText));
-      const repairCheck = validateGeneratedScenePlanResponse(parsedRepair, {
-        aspect: params.aspect,
-        style: params.style,
-        targetLengthSeconds: targetSeconds,
-        smartText: params.smartText,
-        sourceScript: params.script,
+    if (!singleResult.ok) {
+      params.onProgress({
+        stage: 'error',
+        activeModel: null,
+        isRepair: true,
+        message: singleResult.message,
       });
-
-      if (repairCheck.ok) {
-        params.onProgress({
-          stage: 'ready',
-          activeModel: repairCall.modelUsed,
-          isRepair: true,
-        });
-        return {
-          ok: true,
-          plan: repairCheck.plan,
-          modelUsed: repairCall.modelUsed,
-        };
-      }
-    } catch {
-      // Fall through to honest error
+      return { ok: false, stage: 'error', message: singleResult.message };
     }
 
-    const failMsg = STRINGS.generation.errorInvalidOutputAfterRepair;
+    const finalPlan: ScenePlan = params.styleProfile
+      ? { ...singleResult.plan, styleProfile: params.styleProfile }
+      : singleResult.plan;
+
     params.onProgress({
-      stage: 'error',
-      activeModel: repairCall.modelUsed,
-      isRepair: true,
-      message: failMsg,
+      stage: 'ready',
+      activeModel: singleResult.modelUsed,
+      isRepair: false,
     });
-    return { ok: false, stage: 'error', message: failMsg };
+    return {
+      ok: true,
+      plan: finalPlan,
+      modelUsed: singleResult.modelUsed,
+    };
   } catch (err) {
     const callErr =
       err instanceof GeminiCallError

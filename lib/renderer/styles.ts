@@ -1,4 +1,4 @@
-import type { VideoStyle } from '@/lib/types';
+import type { ReferenceStyleProfile, VideoStyle } from '@/lib/types';
 
 export interface StyleTheme {
   id: VideoStyle;
@@ -15,7 +15,7 @@ export interface StyleTheme {
   particleCount: number;
   vignetteStrength: number;
   cornerRadiusFactor: number;
-  motionSnappiness: number; // 0.8 (calm) to 1.25 (punchy)
+  motionSnappiness: number; // 0.78 (calm) to 1.26 (energetic)
 }
 
 export const STYLE_THEMES: Record<VideoStyle, StyleTheme> = {
@@ -88,6 +88,50 @@ export const STYLE_THEMES: Record<VideoStyle, StyleTheme> = {
     motionSnappiness: 1.0,
   },
 };
+
+function hexToRgba(hex: string, alpha: number): string | null {
+  const clean = hex.trim().replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function resolveStyleTheme(
+  style: VideoStyle,
+  styleProfile?: ReferenceStyleProfile
+): StyleTheme {
+  const base = STYLE_THEMES[style] ?? STYLE_THEMES.Minimal;
+  if (!styleProfile) {
+    return base;
+  }
+
+  const mappedBase = STYLE_THEMES[styleProfile.mappedStyle] ?? base;
+  const motionSnappiness =
+    styleProfile.motionEnergy === 'calm'
+      ? 0.78
+      : styleProfile.motionEnergy === 'energetic'
+        ? 1.26
+        : 1.0;
+
+  const accent = styleProfile.colors.accent || mappedBase.accent;
+  const accentSoft = hexToRgba(accent, 0.2) ?? mappedBase.accentSoft;
+  const particleColor = hexToRgba(accent, 0.25) ?? mappedBase.particleColor;
+
+  return {
+    ...mappedBase,
+    bgPrimary: styleProfile.colors.bgPrimary || mappedBase.bgPrimary,
+    bgSecondary: styleProfile.colors.bgSecondary || mappedBase.bgSecondary,
+    textPrimary: styleProfile.colors.textPrimary || mappedBase.textPrimary,
+    accent,
+    accentSoft,
+    highlightColor:
+      styleProfile.colors.highlightColor || mappedBase.highlightColor,
+    particleColor,
+    motionSnappiness,
+  };
+}
 
 export function clamp01(value: number): number {
   if (value <= 0) return 0;

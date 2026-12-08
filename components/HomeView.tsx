@@ -1,19 +1,26 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   Clock,
   Eraser,
   Film,
+  HelpCircle,
   KeyRound,
   Loader2,
+  Palette,
   Sparkles,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import { loadDecryptedApiKey } from '@/lib/crypto';
-import { formatRelativeTimeBn } from '@/lib/db';
+import {
+  formatRelativeTimeBn,
+  importProjectsBackupBundle,
+} from '@/lib/db';
 import { generateScenePlanWithGemini } from '@/lib/gemini-scene-generator';
 import { assessScriptLengthFit } from '@/lib/scene-plan';
 import { STRINGS } from '@/lib/strings';
@@ -22,6 +29,7 @@ import type {
   AspectRatio,
   GenerationProgressState,
   ProjectOptions,
+  ReferenceStyleProfile,
   ScenePlan,
   ScriptFitAssessment,
   VideoLength,
@@ -30,12 +38,17 @@ import type {
 } from '@/lib/types';
 import ConfirmDialog from './ConfirmDialog';
 import GenerationStatusCard from './GenerationStatusCard';
+import ReferenceStyleModal from './ReferenceStyleModal';
 
 interface HomeViewProps {
   script: string;
   onScriptChange: (value: string) => void;
   options: ProjectOptions;
   onOptionsChange: (nextOptions: ProjectOptions) => Promise<void>;
+  referenceStyle?: ReferenceStyleProfile;
+  onReferenceStyleChange: (
+    nextStyle: ReferenceStyleProfile | undefined
+  ) => Promise<void>;
   settings: AppSettingsRecord;
   onSaveGeneratedProject: (payload: {
     script: string;
@@ -51,11 +64,40 @@ interface HomeViewProps {
   projectsLoaded: boolean;
   onOpenProject: (project: VideoProject) => void;
   onDeleteProject: (projectId: string) => Promise<void>;
+  onImportedBackup: () => Promise<void>;
   onOpenSettings: () => void;
 }
 
+const GUIDE_DISMISSED_KEY = 'jexra_guide_dismissed';
+const GUIDE_CHANGE_EVENT = 'jexra-guide-change';
+
+function subscribeGuideDismissed(callback: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = () => callback();
+  window.addEventListener('storage', handler);
+  window.addEventListener(GUIDE_CHANGE_EVENT, handler);
+  return () => {
+    window.removeEventListener('storage', handler);
+    window.removeEventListener(GUIDE_CHANGE_EVENT, handler);
+  };
+}
+
+function getGuideDismissedSnapshot(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    return window.localStorage.getItem(GUIDE_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 const ASPECT_CHOICES: readonly AspectRatio[] = ['9:16', '16:9', '1:1'];
-const LENGTH_CHOICES: readonly VideoLength[] = ['15s', '30s', '60s'];
+const LENGTH_CHOICES: readonly { value: VideoLength; label: string }[] = [
+  { value: '15s', label: '15s' },
+  { value: '30s', label: '30s' },
+  { value: '60s', label: '60s' },
+  { value: '180s', label: STRINGS.options.lengthThreeMin },
+];
 const STYLE_CHOICES: readonly VideoStyle[] = [
   'Minimal',
   'Bold',
@@ -68,6 +110,8 @@ export default function HomeView({
   onScriptChange,
   options,
   onOptionsChange,
+  referenceStyle,
+  onReferenceStyleChange,
   settings,
   onSaveGeneratedProject,
   onSaveDraftWithSample,
@@ -75,11 +119,19 @@ export default function HomeView({
   projectsLoaded,
   onOpenProject,
   onDeleteProject,
+  onImportedBackup,
   onOpenSettings,
 }: HomeViewProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
   const isSubmittingRef = useRef(false);
+
+  const guideDismissed = useSyncExternalStore(
+    subscribeGuideDismissed,
+    getGuideDismissedSnapshot,
+    () => true
+  );
 
   const [emptyHint, setEmptyHint] = useState(false);
   const [missingKeyBanner, setMissingKeyBanner] = useState(false);
@@ -92,6 +144,12 @@ export default function HomeView({
   });
   const [isGenerating, setIsGenerating] = useState(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [refStyleModalOpen, setRefStyleModalOpen] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     return () => {
@@ -129,6 +187,7 @@ export default function HomeView({
         modelAvailability: settings.modelAvailability,
         script: trimmedScript,
         style: effectiveOptions.style,
+        styleProfile: referenceStyle,
         aspect: effectiveOptions.aspectRatio,
         length: effectiveOptions.length,
         smartText: effectiveOptions.smartText,
@@ -221,6 +280,43 @@ export default function HomeView({
     await onDeleteProject(idToDelete);
   };
 
+  const handleDismissGuide = () => {
+    try {
+      window.localStorage.setItem(GUIDE_DISMISSED_KEY, '1');
+      window.dispatchEvent(new Event(GUIDE_CHANGE_EVENT));
+    } catch {
+      // ignore storage failure
+    }
+  };
+
+  const handleQuickImportBackup = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || importBusy) return;
+
+    setImportBusy(true);
+    setImportFeedback(null);
+    try {
+      const text = await file.text();
+      const parsed: unknown = JSON.parse(text);
+      const res = await importProjectsBackupBundle(parsed);
+      await onImportedBackup();
+      setImportFeedback({
+        type: 'success',
+        text: `${STRINGS.settings.backupImportSuccessPrefix} ${res.importedProjects}টি প্রজেক্ট`,
+      });
+    } catch {
+      setImportFeedback({
+        type: 'error',
+        text: STRINGS.settings.backupImportInvalid,
+      });
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 lg:py-8">
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
@@ -240,6 +336,45 @@ export default function HomeView({
               {STRINGS.home.subheading}
             </p>
           </div>
+
+          {!guideDismissed ? (
+            <div className="mb-5 rounded-2xl border border-[#6D6AF6]/30 bg-[#141724] p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#F3F4F8] sm:text-sm">
+                  <HelpCircle
+                    className="h-4 w-4 shrink-0 text-[#8A87FA]"
+                    aria-hidden="true"
+                  />
+                  <span>{STRINGS.home.guideTitle}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDismissGuide}
+                  aria-label={STRINGS.home.guideDismiss}
+                  className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg text-[#A1A7B8] hover:bg-white/[0.06] hover:text-white"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+              <ol className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#A1A7B8]">
+                {STRINGS.home.guideSteps.map((step, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#6D6AF6]/25 text-[10px] font-semibold text-[#C5C3FF]">
+                      {idx + 1}
+                    </span>
+                    <span>{step}</span>
+                  </li>
+                ))}
+              </ol>
+              <button
+                type="button"
+                onClick={handleDismissGuide}
+                className="mt-3 min-h-[36px] rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-3 text-xs font-medium text-[#E2E5EE] hover:bg-[#252B3D]"
+              >
+                {STRINGS.home.guideDismiss}
+              </button>
+            </div>
+          ) : null}
 
           <div className="rounded-2xl border border-white/[0.08] bg-[#141721] p-4 sm:p-5">
             <div className="mb-2.5 flex items-center justify-between gap-3">
@@ -348,8 +483,8 @@ export default function HomeView({
                   <span className="mb-1.5 block text-[11px] text-[#6F7689]">
                     {STRINGS.options.lengthHeading}
                   </span>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {LENGTH_CHOICES.map((len) => {
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {LENGTH_CHOICES.map(({ value: len, label }) => {
                       const active = options.length === len;
                       return (
                         <button
@@ -367,7 +502,7 @@ export default function HomeView({
                               : 'border-white/[0.08] bg-[#0E1119] text-[#A1A7B8] hover:bg-[#1B1F2C] hover:text-white'
                           }`}
                         >
-                          {len}
+                          {label}
                         </button>
                       );
                     })}
@@ -461,6 +596,52 @@ export default function HomeView({
                       {options.smartText ? 'চালু' : 'বন্ধ'}
                     </span>
                   </button>
+                </div>
+              </div>
+
+              {/* Compact Reference Style Row */}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0E1119] px-3.5 py-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Palette
+                    className="h-4 w-4 shrink-0 text-[#8A87FA]"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-medium text-[#E2E5EE]">
+                      {referenceStyle
+                        ? `${STRINGS.options.referenceStyleActiveLabel}: ${referenceStyle.name}`
+                        : STRINGS.options.referenceVideoPlaceholder}
+                    </p>
+                    <p className="truncate text-[11px] text-[#6F7689]">
+                      {referenceStyle
+                        ? `${referenceStyle.mappedStyle} · ${STRINGS.referenceStyle.motionEnergyOptions[referenceStyle.motionEnergy]}`
+                        : STRINGS.options.referenceVideoLimitsHint}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => setRefStyleModalOpen(true)}
+                    className="min-h-[38px] rounded-lg border border-white/[0.1] bg-[#1B1F2C] px-3 text-xs font-medium text-[#E2E5EE] hover:bg-[#252B3D] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {referenceStyle
+                      ? STRINGS.options.referenceStyleEditCta
+                      : STRINGS.options.referenceVideoHeading}
+                  </button>
+                  {referenceStyle ? (
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      aria-label={STRINGS.options.referenceStyleRemoveCta}
+                      onClick={() => void onReferenceStyleChange(undefined)}
+                      className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-white/[0.08] bg-[#1B1F2C] text-[#A1A7B8] hover:bg-red-500/15 hover:text-red-300"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -617,18 +798,52 @@ export default function HomeView({
           className="lg:col-span-5"
         >
           <div className="mb-3.5 flex items-center justify-between gap-3">
-            <h2
-              id="home-recent-heading"
-              className="text-base font-semibold text-[#F3F4F8]"
-            >
-              {STRINGS.home.recentHeading}
-            </h2>
-            {projectsLoaded && projects.length > 0 ? (
-              <span className="text-xs text-[#6F7689] tabular-nums">
-                {projects.length}
-              </span>
-            ) : null}
+            <div className="flex items-center gap-2">
+              <h2
+                id="home-recent-heading"
+                className="text-base font-semibold text-[#F3F4F8]"
+              >
+                {STRINGS.home.recentHeading}
+              </h2>
+              {projectsLoaded && projects.length > 0 ? (
+                <span className="text-xs text-[#6F7689] tabular-nums">
+                  {projects.length}
+                </span>
+              ) : null}
+            </div>
+
+            <div>
+              <input
+                ref={backupInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => void handleQuickImportBackup(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={importBusy}
+                onClick={() => backupInputRef.current?.click()}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#141721] px-3 text-xs font-medium text-[#A1A7B8] transition-colors hover:bg-[#1B1F2C] hover:text-white disabled:opacity-50 whitespace-nowrap"
+              >
+                <Upload className="h-3.5 w-3.5 text-[#8A87FA]" aria-hidden="true" />
+                <span>{STRINGS.home.importBackupQuickCta}</span>
+              </button>
+            </div>
           </div>
+
+          {importFeedback ? (
+            <div
+              role="status"
+              className={`mb-3 rounded-xl border px-3.5 py-2 text-xs ${
+                importFeedback.type === 'success'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-red-500/30 bg-red-500/10 text-red-300'
+              }`}
+            >
+              {importFeedback.text}
+            </div>
+          ) : null}
 
           {!projectsLoaded ? (
             <div
@@ -719,6 +934,20 @@ export default function HomeView({
         cancelLabel={STRINGS.home.cancel}
         onConfirm={handleConfirmDelete}
         onCancel={() => setPendingDeleteId(null)}
+      />
+
+      <ReferenceStyleModal
+        open={refStyleModalOpen}
+        activeStyle={referenceStyle}
+        settings={settings}
+        onApplyStyle={async (profile) => {
+          await onReferenceStyleChange(profile);
+        }}
+        onRemoveStyle={async () => {
+          await onReferenceStyleChange(undefined);
+        }}
+        onOpenSettings={onOpenSettings}
+        onClose={() => setRefStyleModalOpen(false)}
       />
     </div>
   );

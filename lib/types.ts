@@ -2,9 +2,42 @@ export type AppScreen = 'home' | 'studio' | 'settings';
 
 export type AspectRatio = '9:16' | '16:9' | '1:1';
 export type Resolution = '720p' | '1080p';
-export type VideoLength = '15s' | '30s' | '60s';
+export type VideoLength = '15s' | '30s' | '60s' | '180s';
 export type VideoStyle = 'Minimal' | 'Bold' | 'Cinematic' | 'Explainer';
 export type RenderEngine = 'Canvas';
+
+export type MotionEnergy = 'calm' | 'balanced' | 'energetic';
+export type SubtitleLookPreset = 'dark_pill' | 'minimal_bar' | 'accent_outline';
+
+export interface ReferenceStyleColors {
+  bgPrimary: string;
+  bgSecondary: string;
+  accent: string;
+  textPrimary: string;
+  highlightColor: string;
+}
+
+export interface ReferenceStyleProfile {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  sourceFileName?: string;
+  sourceDurationSec?: number;
+  analysisMethod: 'video_inline' | 'frames_fallback' | 'manual';
+  mappedStyle: VideoStyle;
+  colors: ReferenceStyleColors;
+  motionEnergy: MotionEnergy;
+  pacingSec: {
+    min: number;
+    max: number;
+  };
+  preferredTransitions: SceneTransition[];
+  preferredSubtitleLook: SubtitleLookPreset;
+  matchedTraits: string[];
+  unsupportedTraits: string[];
+  notes?: string;
+}
 
 export interface ProjectOptions {
   voice: boolean;
@@ -68,6 +101,7 @@ export interface ScenePlan {
   fps: 30;
   style: VideoStyle;
   scenes: ScenePlanItem[];
+  styleProfile?: ReferenceStyleProfile;
 }
 
 export interface ScenePlanValidationResult {
@@ -120,6 +154,7 @@ export interface VideoProject {
   planSource?: PlanSource;
   generatedWithModel?: string;
   previousPlanSnapshot?: PreviousPlanSnapshot;
+  referenceStyle?: ReferenceStyleProfile;
   voiceMode?: VoiceMode;
   voiceName?: string;
   subtitleOffsetSec?: number;
@@ -144,6 +179,8 @@ export interface GenerationProgressState {
   activeModel: string | null;
   isRepair: boolean;
   message?: string;
+  sectionIndex?: number;
+  totalSections?: number;
 }
 
 export interface TtsProgressState {
@@ -199,13 +236,23 @@ export interface ExportCapabilities {
   webmWebCodecsSupported: boolean;
   webmFallbackSupported: boolean;
   webmMimeType: string | null;
+  opfsSupported: boolean;
+  estimatedAvailableBytes: number | null;
+  isLowEndDevice: boolean;
+  recommendedMaxResolution: Resolution;
 }
 
 export type ExportFormatKind = 'mp4' | 'webm';
 
 export type ExportProgressState =
   | { status: 'idle' }
-  | { status: 'exporting'; format: ExportFormatKind; progress: number; resolution: Resolution }
+  | {
+      status: 'exporting';
+      format: ExportFormatKind;
+      progress: number;
+      resolution: Resolution;
+      usedOpfs?: boolean;
+    }
   | {
       status: 'needs_silent_confirm';
       audioErrorMessage: string;
@@ -219,6 +266,42 @@ export type ExportProgressState =
       byteLength: number;
       resolution: Resolution;
       hasAudio: boolean;
+      usedOpfs?: boolean;
     }
   | { status: 'canceled' }
-  | { status: 'error'; message: string };
+  | { status: 'error'; message: string; tabHiddenAborted?: boolean };
+
+export interface StorageUsageSummary {
+  quotaBytes: number | null;
+  usageBytes: number | null;
+  availableBytes: number | null;
+  projectCount: number;
+  styleCount: number;
+  ttsClipCount: number;
+  ttsBytes: number;
+  ownClipCount: number;
+  ownBytes: number;
+}
+
+export interface SerializedAudioClipBackup {
+  id: string;
+  kind: 'tts' | 'own';
+  projectId?: string;
+  voiceName?: string;
+  modelUsed?: string;
+  textHash?: string;
+  mimeType: string;
+  base64Data: string;
+  durationSec: number;
+  createdAt: number;
+}
+
+export interface JexraBackupBundle {
+  format: 'jexra-backup';
+  version: 1;
+  exportedAt: number;
+  includesApiKey: false;
+  projects: VideoProject[];
+  savedStyles: ReferenceStyleProfile[];
+  audioClips: SerializedAudioClipBackup[];
+}
