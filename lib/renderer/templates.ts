@@ -304,6 +304,9 @@ function drawKineticTitle(
       highlightWords: scene.highlightWords,
       enableHighlight: smartText,
       fontSize: headlineLayout.fontSize,
+      fontWeight: 700,
+      fontFamily: stacks.sans,
+      maxWidth: frame.contentW,
     });
     ctx.restore();
     cursorY += headlineLayout.lineHeight;
@@ -394,6 +397,9 @@ function drawBulletList(
       highlightWords: scene.highlightWords,
       enableHighlight: smartText,
       fontSize: headerLayout.fontSize,
+      fontWeight: 700,
+      fontFamily: stacks.sans,
+      maxWidth: frame.contentW,
     });
     hy += headerLayout.lineHeight;
   }
@@ -472,6 +478,9 @@ function drawBulletList(
         highlightWords: scene.highlightWords,
         enableHighlight: smartText,
         fontSize: layout.fontSize,
+        fontWeight: 500,
+        fontFamily: stacks.sans,
+        maxWidth: textMaxW,
       });
       textY += layout.lineHeight;
     }
@@ -568,6 +577,9 @@ function drawBigNumber(
       highlightWords: scene.highlightWords,
       enableHighlight: smartText,
       fontSize: headlineLayout.fontSize,
+      fontWeight: 600,
+      fontFamily: stacks.sans,
+      maxWidth: frame.contentW,
     });
     ly += headlineLayout.lineHeight;
   }
@@ -642,6 +654,9 @@ function drawQuote(
       highlightWords: scene.highlightWords,
       enableHighlight: smartText,
       fontSize: quoteLayout.fontSize,
+      fontWeight: 600,
+      fontFamily: stacks.sans,
+      maxWidth: frame.contentW * 0.92,
     });
     ctx.restore();
     y += quoteLayout.lineHeight;
@@ -704,6 +719,9 @@ function drawBarChart(
       highlightWords: scene.highlightWords,
       enableHighlight: smartText,
       fontSize: headerLayout.fontSize,
+      fontWeight: 700,
+      fontFamily: stacks.sans,
+      maxWidth: frame.contentW,
     });
     hy += headerLayout.lineHeight;
   }
@@ -842,6 +860,9 @@ function drawOutro(
       highlightWords: scene.highlightWords,
       enableHighlight: smartText,
       fontSize: headlineLayout.fontSize,
+      fontWeight: 700,
+      fontFamily: stacks.display,
+      maxWidth: frame.contentW,
     });
     y += headlineLayout.lineHeight;
   }

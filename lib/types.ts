@@ -74,14 +74,50 @@ export interface ScenePlanValidationResult {
   warnings: string[];
 }
 
+export type PlanSource = 'sample' | 'generated';
+
+export interface PreviousPlanSnapshot {
+  scenePlan: ScenePlan;
+  planSource: PlanSource;
+  generatedWithModel?: string;
+  targetLength?: VideoLength;
+}
+
 export interface VideoProject {
   id: string;
   title: string;
   script: string;
   options: ProjectOptions;
   scenePlan?: ScenePlan;
+  planSource?: PlanSource;
+  generatedWithModel?: string;
+  previousPlanSnapshot?: PreviousPlanSnapshot;
   createdAt: number;
   updatedAt: number;
+}
+
+export type GenerationStage =
+  | 'idle'
+  | 'sending'
+  | 'receiving'
+  | 'checking'
+  | 'ready'
+  | 'error'
+  | 'canceled';
+
+export interface GenerationProgressState {
+  stage: GenerationStage;
+  activeModel: string | null;
+  isRepair: boolean;
+  message?: string;
+}
+
+export interface ScriptFitAssessment {
+  status: 'ok' | 'too_short' | 'too_long';
+  wordCount: number;
+  targetSeconds: number;
+  recommendedLength: VideoLength;
+  message: string;
 }
 
 export type ModelAvailabilityMap = Record<string, boolean>;

@@ -10,6 +10,7 @@ interface ConfirmDialogProps {
   body: string;
   confirmLabel: string;
   cancelLabel: string;
+  tone?: 'danger' | 'accent';
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -20,6 +21,7 @@ export default function ConfirmDialog({
   body,
   confirmLabel,
   cancelLabel,
+  tone = 'danger',
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -33,6 +35,8 @@ export default function ConfirmDialog({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, onCancel]);
+
+  const isAccent = tone === 'accent';
 
   return (
     <AnimatePresence>
@@ -60,7 +64,13 @@ export default function ConfirmDialog({
             className="relative z-10 w-full max-w-sm rounded-2xl bg-[#161923] border border-white/[0.08] p-6 shadow-2xl"
           >
             <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-500/12 text-red-400">
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                  isAccent
+                    ? 'bg-[#6D6AF6]/15 text-[#8A87FA]'
+                    : 'bg-red-500/12 text-red-400'
+                }`}
+              >
                 <AlertTriangle className="h-5 w-5" aria-hidden="true" />
               </div>
               <div className="min-w-0 flex-1">
@@ -87,7 +97,11 @@ export default function ConfirmDialog({
               <button
                 type="button"
                 onClick={onConfirm}
-                className="min-h-[44px] rounded-xl bg-red-500/90 px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-red-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400 whitespace-nowrap shrink-0"
+                className={`min-h-[44px] rounded-xl px-4 text-sm font-semibold text-white transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 whitespace-nowrap shrink-0 ${
+                  isAccent
+                    ? 'bg-[#6D6AF6] hover:bg-[#7A77F8] focus-visible:outline-[#6D6AF6]'
+                    : 'bg-red-500/90 hover:bg-red-500 focus-visible:outline-red-400'
+                }`}
               >
                 {confirmLabel}
               </button>

@@ -1,68 +1,216 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Clock,
   Eraser,
   Film,
+  KeyRound,
+  Loader2,
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { loadDecryptedApiKey } from '@/lib/crypto';
 import { formatRelativeTimeBn } from '@/lib/db';
+import { generateScenePlanWithGemini } from '@/lib/gemini-scene-generator';
+import { assessScriptLengthFit } from '@/lib/scene-plan';
 import { STRINGS } from '@/lib/strings';
-import type { VideoProject } from '@/lib/types';
+import type {
+  AppSettingsRecord,
+  AspectRatio,
+  GenerationProgressState,
+  ProjectOptions,
+  ScenePlan,
+  ScriptFitAssessment,
+  VideoLength,
+  VideoProject,
+  VideoStyle,
+} from '@/lib/types';
 import ConfirmDialog from './ConfirmDialog';
+import GenerationStatusCard from './GenerationStatusCard';
 
 interface HomeViewProps {
   script: string;
   onScriptChange: (value: string) => void;
-  onCreateProject: () => Promise<void>;
+  options: ProjectOptions;
+  onOptionsChange: (nextOptions: ProjectOptions) => Promise<void>;
+  settings: AppSettingsRecord;
+  onSaveGeneratedProject: (payload: {
+    script: string;
+    options: ProjectOptions;
+    plan: ScenePlan;
+    modelUsed: string;
+  }) => Promise<void>;
+  onSaveDraftWithSample: (
+    scriptText: string,
+    optionsSnapshot: ProjectOptions
+  ) => Promise<void>;
   projects: VideoProject[];
   projectsLoaded: boolean;
   onOpenProject: (project: VideoProject) => void;
   onDeleteProject: (projectId: string) => Promise<void>;
+  onOpenSettings: () => void;
 }
+
+const ASPECT_CHOICES: readonly AspectRatio[] = ['9:16', '16:9', '1:1'];
+const LENGTH_CHOICES: readonly VideoLength[] = ['15s', '30s', '60s'];
+const STYLE_CHOICES: readonly VideoStyle[] = [
+  'Minimal',
+  'Bold',
+  'Cinematic',
+  'Explainer',
+];
 
 export default function HomeView({
   script,
   onScriptChange,
-  onCreateProject,
+  options,
+  onOptionsChange,
+  settings,
+  onSaveGeneratedProject,
+  onSaveDraftWithSample,
   projects,
   projectsLoaded,
   onOpenProject,
   onDeleteProject,
+  onOpenSettings,
 }: HomeViewProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const isSubmittingRef = useRef(false);
+
   const [emptyHint, setEmptyHint] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
+  const [missingKeyBanner, setMissingKeyBanner] = useState(false);
+  const [lengthMismatch, setLengthMismatch] =
+    useState<ScriptFitAssessment | null>(null);
+  const [progress, setProgress] = useState<GenerationProgressState>({
+    stage: 'idle',
+    activeModel: null,
+    isRepair: false,
+  });
+  const [isGenerating, setIsGenerating] = useState(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const trimmedScript = script.trim();
   const charCount = script.length;
+  const wordCount = trimmedScript
+    ? trimmedScript.split(/\s+/).filter(Boolean).length
+    : 0;
   const lineCount =
     trimmedScript.length === 0
       ? 0
       : script.split('\n').filter((line) => line.trim().length > 0).length;
 
+  const runGeminiGeneration = async (
+    apiKey: string,
+    effectiveOptions: ProjectOptions
+  ) => {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    setIsGenerating(true);
+    setMissingKeyBanner(false);
+    setLengthMismatch(null);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    try {
+      const result = await generateScenePlanWithGemini({
+        apiKey,
+        selectedTextModel: settings.selectedTextModel,
+        modelAvailability: settings.modelAvailability,
+        script: trimmedScript,
+        style: effectiveOptions.style,
+        aspect: effectiveOptions.aspectRatio,
+        length: effectiveOptions.length,
+        smartText: effectiveOptions.smartText,
+        onProgress: setProgress,
+        signal: controller.signal,
+      });
+
+      if (result.ok) {
+        await onSaveGeneratedProject({
+          script: trimmedScript,
+          options: effectiveOptions,
+          plan: result.plan,
+          modelUsed: result.modelUsed,
+        });
+      }
+    } finally {
+      abortControllerRef.current = null;
+      isSubmittingRef.current = false;
+      setIsGenerating(false);
+    }
+  };
+
   const handleCreateClick = async () => {
+    if (isSubmittingRef.current || isGenerating) return;
+
     if (!trimmedScript) {
       setEmptyHint(true);
       textareaRef.current?.focus();
       return;
     }
+
     setEmptyHint(false);
-    setIsSaving(true);
-    try {
-      await onCreateProject();
-    } finally {
-      setIsSaving(false);
+    setProgress({ stage: 'idle', activeModel: null, isRepair: false });
+
+    const apiKey = await loadDecryptedApiKey().catch(() => null);
+    if (!apiKey) {
+      setMissingKeyBanner(true);
+      setLengthMismatch(null);
+      return;
     }
+
+    setMissingKeyBanner(false);
+
+    const fit = assessScriptLengthFit(trimmedScript, options.length);
+    if (fit.status !== 'ok') {
+      setLengthMismatch(fit);
+      return;
+    }
+
+    await runGeminiGeneration(apiKey, options);
+  };
+
+  const handleProceedWithLength = async (chosenLength: VideoLength) => {
+    if (isSubmittingRef.current || isGenerating) return;
+    const apiKey = await loadDecryptedApiKey().catch(() => null);
+    if (!apiKey) {
+      setLengthMismatch(null);
+      setMissingKeyBanner(true);
+      return;
+    }
+
+    const updatedOptions: ProjectOptions =
+      chosenLength === options.length
+        ? options
+        : { ...options, length: chosenLength };
+
+    if (chosenLength !== options.length) {
+      await onOptionsChange(updatedOptions);
+    }
+
+    await runGeminiGeneration(apiKey, updatedOptions);
+  };
+
+  const handleCancelGeneration = () => {
+    abortControllerRef.current?.abort();
   };
 
   const handleSelectExample = (exampleScript: string) => {
     onScriptChange(exampleScript);
     setEmptyHint(false);
+    setLengthMismatch(null);
+    setMissingKeyBanner(false);
     textareaRef.current?.focus();
   };
 
@@ -105,12 +253,15 @@ export default function HomeView({
               {script.length > 0 ? (
                 <button
                   type="button"
+                  disabled={isGenerating}
                   onClick={() => {
                     onScriptChange('');
                     setEmptyHint(false);
+                    setLengthMismatch(null);
+                    setProgress({ stage: 'idle', activeModel: null, isRepair: false });
                     textareaRef.current?.focus();
                   }}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium text-[#A1A7B8] transition-colors duration-150 hover:bg-white/[0.05] hover:text-[#F3F4F8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium text-[#A1A7B8] transition-colors duration-150 hover:bg-white/[0.05] hover:text-[#F3F4F8] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap shrink-0"
                 >
                   <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{STRINGS.home.clearScript}</span>
@@ -122,19 +273,25 @@ export default function HomeView({
               id="jexra-script-input"
               ref={textareaRef}
               value={script}
+              disabled={isGenerating}
               onChange={(event) => {
                 onScriptChange(event.target.value);
+                setLengthMismatch(null);
                 if (emptyHint && event.target.value.trim().length > 0) {
                   setEmptyHint(false);
                 }
               }}
               rows={7}
               placeholder={STRINGS.home.scriptPlaceholder}
-              className="w-full resize-y rounded-xl border border-white/[0.08] bg-[#0E1119] p-4 text-base leading-relaxed text-[#F3F4F8] placeholder:text-[#6F7689] transition-colors duration-150 focus:border-[#6D6AF6]/70 focus:outline-none focus:ring-2 focus:ring-[#6D6AF6]/25 min-h-[180px] sm:min-h-[210px]"
+              className="w-full resize-y rounded-xl border border-white/[0.08] bg-[#0E1119] p-4 text-base leading-relaxed text-[#F3F4F8] placeholder:text-[#6F7689] transition-colors duration-150 focus:border-[#6D6AF6]/70 focus:outline-none focus:ring-2 focus:ring-[#6D6AF6]/25 disabled:opacity-70 min-h-[180px] sm:min-h-[200px]"
             />
 
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6F7689] tabular-nums">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  {wordCount} {STRINGS.home.wordCountSuffix}
+                </span>
+                <span aria-hidden="true">·</span>
                 <span>
                   {charCount} {STRINGS.home.charCountSuffix}
                 </span>
@@ -162,8 +319,9 @@ export default function HomeView({
                     <button
                       key={example.id}
                       type="button"
+                      disabled={isGenerating}
                       onClick={() => handleSelectExample(example.script)}
-                      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap shrink-0 ${
+                      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-medium transition-colors duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap shrink-0 ${
                         isSelected
                           ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
                           : 'border-white/[0.08] bg-[#1B1F2C] text-[#D2D6E2] hover:border-white/[0.16] hover:bg-[#222738]'
@@ -180,16 +338,274 @@ export default function HomeView({
               </div>
             </div>
 
+            {/* Compact Generation Settings Row */}
+            <div className="mt-5 border-t border-white/[0.07] pt-4">
+              <p className="mb-3 text-xs font-medium text-[#A1A7B8]">
+                {STRINGS.home.quickOptionsHeading}
+              </p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <span className="mb-1.5 block text-[11px] text-[#6F7689]">
+                    {STRINGS.options.lengthHeading}
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {LENGTH_CHOICES.map((len) => {
+                      const active = options.length === len;
+                      return (
+                        <button
+                          key={len}
+                          type="button"
+                          disabled={isGenerating}
+                          onClick={() => {
+                            setLengthMismatch(null);
+                            void onOptionsChange({ ...options, length: len });
+                          }}
+                          aria-pressed={active}
+                          className={`min-h-[44px] rounded-xl border text-xs font-medium tabular-nums transition-colors duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] ${
+                            active
+                              ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
+                              : 'border-white/[0.08] bg-[#0E1119] text-[#A1A7B8] hover:bg-[#1B1F2C] hover:text-white'
+                          }`}
+                        >
+                          {len}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="mb-1.5 block text-[11px] text-[#6F7689]">
+                    {STRINGS.options.aspectRatioHeading}
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {ASPECT_CHOICES.map((ratio) => {
+                      const active = options.aspectRatio === ratio;
+                      return (
+                        <button
+                          key={ratio}
+                          type="button"
+                          disabled={isGenerating}
+                          onClick={() =>
+                            void onOptionsChange({
+                              ...options,
+                              aspectRatio: ratio,
+                            })
+                          }
+                          aria-pressed={active}
+                          className={`min-h-[44px] rounded-xl border text-xs font-medium tabular-nums transition-colors duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] ${
+                            active
+                              ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
+                              : 'border-white/[0.08] bg-[#0E1119] text-[#A1A7B8] hover:bg-[#1B1F2C] hover:text-white'
+                          }`}
+                        >
+                          {ratio}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="mb-1.5 block text-[11px] text-[#6F7689]">
+                    {STRINGS.options.styleHeading}
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {STYLE_CHOICES.map((st) => {
+                      const active = options.style === st;
+                      return (
+                        <button
+                          key={st}
+                          type="button"
+                          disabled={isGenerating}
+                          onClick={() =>
+                            void onOptionsChange({ ...options, style: st })
+                          }
+                          aria-pressed={active}
+                          className={`min-h-[44px] rounded-xl border px-2 text-xs font-medium transition-colors duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] ${
+                            active
+                              ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
+                              : 'border-white/[0.08] bg-[#0E1119] text-[#A1A7B8] hover:bg-[#1B1F2C] hover:text-white'
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="mb-1.5 block text-[11px] text-[#6F7689]">
+                    {STRINGS.options.smartText}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={options.smartText}
+                    disabled={isGenerating}
+                    onClick={() =>
+                      void onOptionsChange({
+                        ...options,
+                        smartText: !options.smartText,
+                      })
+                    }
+                    className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 text-xs font-medium transition-colors duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] ${
+                      options.smartText
+                        ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
+                        : 'border-white/[0.08] bg-[#0E1119] text-[#A1A7B8] hover:bg-[#1B1F2C]'
+                    }`}
+                  >
+                    <span>{STRINGS.options.smartTextDesc}</span>
+                    <span className="ml-2 shrink-0 font-semibold text-[#8A87FA]">
+                      {options.smartText ? 'চালু' : 'বন্ধ'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Missing API Key Banner */}
+            {missingKeyBanner ? (
+              <div
+                role="alert"
+                className="mt-5 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4"
+              >
+                <div className="flex items-start gap-3">
+                  <KeyRound
+                    className="mt-0.5 h-5 w-5 shrink-0 text-amber-300"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[#F3F4F8]">
+                      {STRINGS.home.missingKeyTitle}
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-amber-100/85">
+                      {STRINGS.home.missingKeyBody}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        className="inline-flex min-h-[44px] items-center rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#7A77F8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6]"
+                      >
+                        {STRINGS.home.goToSettingsCta}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onSaveDraftWithSample(trimmedScript, options)
+                        }
+                        className="inline-flex min-h-[44px] items-center rounded-xl border border-white/[0.12] bg-[#1B1F2C] px-4 text-xs font-medium text-[#E2E5EE] transition-colors duration-150 hover:bg-[#242A3B]"
+                      >
+                        {STRINGS.home.saveDraftOnlyCta}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Script Length Mismatch Choice Card */}
+            {lengthMismatch ? (
+              <div
+                role="status"
+                className="mt-5 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4"
+              >
+                <div className="flex items-start gap-3">
+                  <AlertTriangle
+                    className="mt-0.5 h-5 w-5 shrink-0 text-amber-300"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[#F3F4F8]">
+                      {lengthMismatch.status === 'too_short'
+                        ? STRINGS.home.lengthMismatchTooShortTitle
+                        : STRINGS.home.lengthMismatchTooLongTitle}
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-amber-100/85">
+                      {lengthMismatch.message}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {lengthMismatch.recommendedLength !== options.length ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleProceedWithLength(
+                              lengthMismatch.recommendedLength
+                            )
+                          }
+                          className="inline-flex min-h-[44px] items-center rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#7A77F8]"
+                        >
+                          {STRINGS.home.useRecommendedLengthCta} (
+                          {lengthMismatch.recommendedLength})
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleProceedWithLength(options.length)
+                        }
+                        className="inline-flex min-h-[44px] items-center rounded-xl border border-white/[0.12] bg-[#1B1F2C] px-4 text-xs font-medium text-[#E2E5EE] transition-colors duration-150 hover:bg-[#242A3B]"
+                      >
+                        {STRINGS.home.proceedCurrentLengthCta} ({options.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLengthMismatch(null);
+                          textareaRef.current?.focus();
+                        }}
+                        className="inline-flex min-h-[44px] items-center rounded-xl px-3 text-xs font-medium text-[#A1A7B8] hover:text-white"
+                      >
+                        {STRINGS.home.editScriptCta}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Real Generation Stage Status */}
+            {progress.stage !== 'idle' ? (
+              <div className="mt-5">
+                <GenerationStatusCard
+                  progress={progress}
+                  onCancel={handleCancelGeneration}
+                  showSettingsAction={
+                    progress.stage === 'error' &&
+                    progress.message === STRINGS.generation.errorInvalidKey
+                  }
+                  onOpenSettings={onOpenSettings}
+                />
+              </div>
+            ) : null}
+
             {/* Primary Action */}
             <div className="mt-5">
               <button
                 type="button"
                 onClick={handleCreateClick}
-                disabled={isSaving}
-                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-6 text-base font-semibold text-white transition-all duration-150 hover:bg-[#7A77F8] active:scale-[0.99] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6]"
+                disabled={isGenerating}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-6 text-base font-semibold text-white transition-all duration-150 hover:bg-[#7A77F8] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6]"
               >
-                <span>{STRINGS.home.createVideoCta}</span>
-                <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {isGenerating ? (
+                  <>
+                    <Loader2
+                      className="h-4 w-4 shrink-0 animate-spin"
+                      aria-hidden="true"
+                    />
+                    <span>{STRINGS.home.generatingCta}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{STRINGS.home.createVideoCta}</span>
+                    <ArrowRight
+                      className="h-4 w-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -261,11 +677,22 @@ export default function HomeView({
                       <span aria-hidden="true">·</span>
                       <span>{project.options.aspectRatio}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{project.options.resolution}</span>
-                      <span aria-hidden="true">·</span>
                       <span>{project.options.length}</span>
                       <span aria-hidden="true">·</span>
                       <span>{project.options.style}</span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={
+                          project.planSource === 'generated'
+                            ? 'text-[#8A87FA]'
+                            : 'text-[#6F7689]'
+                        }
+                      >
+                        {project.planSource === 'generated'
+                          ? project.generatedWithModel ||
+                            STRINGS.studio.generatedLabel
+                          : STRINGS.studio.sampleBadge}
+                      </span>
                     </span>
                   </button>
 

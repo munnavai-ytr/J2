@@ -4,21 +4,34 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Check,
   Download,
   Info,
+  Palette,
   Pause,
   Pencil,
   Play,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
+import { loadDecryptedApiKey } from '@/lib/crypto';
 import { detectExportCapabilities } from '@/lib/export-video';
+import {
+  generateScenePlanWithGemini,
+  regenerateSingleSceneWithGemini,
+} from '@/lib/gemini-scene-generator';
 import { canvas2DRenderer } from '@/lib/renderer/canvas-renderer';
 import { ensureCanvasFontsLoaded } from '@/lib/renderer/text';
 import {
+  adaptSceneTemplate,
   createDefaultSamplePlan,
   getExportDimensions,
   getSceneTimeRanges,
@@ -27,37 +40,68 @@ import {
 } from '@/lib/scene-plan';
 import { STRINGS } from '@/lib/strings';
 import type {
+  AppSettingsRecord,
   ExportCapabilities,
+  GenerationProgressState,
   ProjectOptions,
   SceneBarDatum,
   ScenePlan,
   ScenePlanItem,
+  SceneTemplate,
   VideoProject,
+  VideoStyle,
 } from '@/lib/types';
+import ConfirmDialog from './ConfirmDialog';
 import ExportModal from './ExportModal';
+import GenerationStatusCard from './GenerationStatusCard';
 import OptionsPanel from './OptionsPanel';
 
 interface StudioViewProps {
   project: VideoProject | null;
+  settings: AppSettingsRecord;
   draftOptions: ProjectOptions;
   draftScenePlan: ScenePlan;
   justCreatedNotice: boolean;
   onOptionsChange: (nextOptions: ProjectOptions) => Promise<void>;
   onScenePlanChange: (nextPlan: ScenePlan) => Promise<void>;
+  onUpdateProject: (
+    updater: (current: VideoProject) => VideoProject
+  ) => Promise<void>;
   onGoHome: () => void;
+  onOpenSettings: () => void;
 }
+
+const STYLE_CYCLE: readonly VideoStyle[] = [
+  'Minimal',
+  'Bold',
+  'Cinematic',
+  'Explainer',
+];
+
+const TEMPLATE_OPTIONS: readonly SceneTemplate[] = [
+  'kinetic_title',
+  'bullet_list',
+  'big_number',
+  'quote',
+  'bar_chart',
+  'outro',
+];
 
 export default function StudioView({
   project,
+  settings,
   draftOptions,
   draftScenePlan,
   justCreatedNotice,
   onOptionsChange,
   onScenePlanChange,
+  onUpdateProject,
   onGoHome,
+  onOpenSettings,
 }: StudioViewProps) {
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [regenerateDialogOpen, setRegenerateDialogOpen] = useState(false);
   const [capabilities, setCapabilities] = useState<ExportCapabilities | null>(
     null
   );
@@ -66,6 +110,7 @@ export default function StudioView({
   const [currentTime, setCurrentTime] = useState(0);
   const [fontsReady, setFontsReady] = useState(false);
 
+  // Per-scene inline editor state
   const [editingSceneId, setEditingSceneId] = useState<string | null>(null);
   const [editHeadline, setEditHeadline] = useState('');
   const [editSubtitle, setEditSubtitle] = useState('');
@@ -74,7 +119,21 @@ export default function StudioView({
   const [editMetricSuffix, setEditMetricSuffix] = useState('');
   const [editAuthor, setEditAuthor] = useState('');
   const [editBars, setEditBars] = useState<SceneBarDatum[]>([]);
+  const [editHighlightWords, setEditHighlightWords] = useState('');
   const [editDuration, setEditDuration] = useState('2.5');
+
+  // Gemini generation / regeneration state
+  const [aiProgress, setAiProgress] = useState<GenerationProgressState>({
+    stage: 'idle',
+    activeModel: null,
+    isRepair: false,
+  });
+  const [regeneratingSceneId, setRegeneratingSceneId] = useState<string | null>(
+    null
+  );
+  const [isRegeneratingAll, setIsRegeneratingAll] = useState(false);
+  const aiBusyRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const currentTimeRef = useRef(0);
@@ -82,6 +141,8 @@ export default function StudioView({
 
   const activeOptions = project ? project.options : draftOptions;
   const rawPlan = project?.scenePlan ?? draftScenePlan;
+  const isSamplePlan = project?.planSource !== 'generated';
+  const isAiBusy = isRegeneratingAll || regeneratingSceneId !== null;
 
   const validated = useMemo(() => {
     const merged: ScenePlan = {
@@ -113,6 +174,12 @@ export default function StudioView({
   useEffect(() => {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -233,12 +300,7 @@ export default function StudioView({
     setCurrentTime(startTime);
   };
 
-  const openSceneEditor = (scene: ScenePlanItem) => {
-    if (editingSceneId === scene.id) {
-      setEditingSceneId(null);
-      return;
-    }
-    setEditingSceneId(scene.id);
+  const populateEditorFields = (scene: ScenePlanItem) => {
     setEditHeadline(scene.texts.headline);
     setEditSubtitle(scene.texts.subtitle ?? '');
     setEditItemsText((scene.texts.items ?? []).join('\n'));
@@ -252,7 +314,17 @@ export default function StudioView({
     setEditBars(
       scene.texts.bars ? scene.texts.bars.map((b) => ({ ...b })) : []
     );
+    setEditHighlightWords((scene.highlightWords ?? []).join(', '));
     setEditDuration(String(scene.duration));
+  };
+
+  const openSceneEditor = (scene: ScenePlanItem) => {
+    if (editingSceneId === scene.id) {
+      setEditingSceneId(null);
+      return;
+    }
+    setEditingSceneId(scene.id);
+    populateEditorFields(scene);
   };
 
   const handleSaveSceneEdit = async (scene: ScenePlanItem) => {
@@ -261,9 +333,17 @@ export default function StudioView({
       ? Math.round(Math.min(30, Math.max(0.5, parsedDuration)) * 10) / 10
       : scene.duration;
 
+    const parsedHighlights = editHighlightWords
+      .split(/[,،]+/)
+      .map((w) => w.trim())
+      .filter(Boolean)
+      .slice(0, 8);
+
     const updatedScene: ScenePlanItem = {
       ...scene,
       duration: safeDuration,
+      highlightWords:
+        parsedHighlights.length > 0 ? parsedHighlights : undefined,
       texts: {
         ...scene.texts,
         headline: editHeadline.trim() || scene.texts.headline,
@@ -313,6 +393,63 @@ export default function StudioView({
     await onScenePlanChange(sanitized);
   };
 
+  const handleChangeSceneTemplate = async (
+    scene: ScenePlanItem,
+    nextTemplate: SceneTemplate
+  ) => {
+    if (scene.template === nextTemplate) return;
+    const adapted = adaptSceneTemplate(scene, nextTemplate);
+    const nextPlanRaw: ScenePlan = {
+      ...activePlan,
+      scenes: activePlan.scenes.map((item) =>
+        item.id === scene.id ? adapted : item
+      ),
+    };
+    const { plan: sanitized } = validateScenePlan(nextPlanRaw);
+    const updatedAdapted = sanitized.scenes.find((s) => s.id === scene.id);
+    if (editingSceneId === scene.id && updatedAdapted) {
+      populateEditorFields(updatedAdapted);
+    }
+    await onScenePlanChange(sanitized);
+  };
+
+  const handleMoveScene = async (index: number, direction: -1 | 1) => {
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= activePlan.scenes.length) return;
+    const nextScenes = [...activePlan.scenes];
+    const [moved] = nextScenes.splice(index, 1);
+    nextScenes.splice(targetIndex, 0, moved);
+    const nextPlan: ScenePlan = {
+      ...activePlan,
+      scenes: nextScenes,
+    };
+    await onScenePlanChange(nextPlan);
+  };
+
+  const handleDeleteScene = async (sceneId: string) => {
+    if (activePlan.scenes.length <= 1) return;
+    setIsPlaying(false);
+    if (editingSceneId === sceneId) {
+      setEditingSceneId(null);
+    }
+    const nextScenes = activePlan.scenes.filter((s) => s.id !== sceneId);
+    const nextPlan: ScenePlan = {
+      ...activePlan,
+      scenes: nextScenes,
+    };
+    await onScenePlanChange(nextPlan);
+  };
+
+  const handleCycleStyleLocally = async () => {
+    const currentIdx = STYLE_CYCLE.indexOf(activeOptions.style);
+    const nextStyle = STYLE_CYCLE[(currentIdx + 1) % STYLE_CYCLE.length];
+    const nextOptions: ProjectOptions = {
+      ...activeOptions,
+      style: nextStyle,
+    };
+    await onOptionsChange(nextOptions);
+  };
+
   const handleResetSamplePlan = async () => {
     setIsPlaying(false);
     setEditingSceneId(null);
@@ -322,7 +459,170 @@ export default function StudioView({
       activeOptions.aspectRatio,
       activeOptions.style
     );
-    await onScenePlanChange(fresh);
+    if (project) {
+      await onUpdateProject((current) => ({
+        ...current,
+        scenePlan: fresh,
+        planSource: 'sample',
+        generatedWithModel: undefined,
+      }));
+    } else {
+      await onScenePlanChange(fresh);
+    }
+  };
+
+  const handleCancelAi = () => {
+    abortControllerRef.current?.abort();
+  };
+
+  const handleRegenerateAll = async () => {
+    if (!project || !project.script.trim() || aiBusyRef.current) return;
+    setRegenerateDialogOpen(false);
+    aiBusyRef.current = true;
+    setIsRegeneratingAll(true);
+    setIsPlaying(false);
+    setEditingSceneId(null);
+    setAiProgress({ stage: 'idle', activeModel: null, isRepair: false });
+
+    const apiKey = await loadDecryptedApiKey().catch(() => null);
+    if (!apiKey) {
+      aiBusyRef.current = false;
+      setIsRegeneratingAll(false);
+      setAiProgress({
+        stage: 'error',
+        activeModel: null,
+        isRepair: false,
+        message: STRINGS.home.missingKeyBody,
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    try {
+      const result = await generateScenePlanWithGemini({
+        apiKey,
+        selectedTextModel: settings.selectedTextModel,
+        modelAvailability: settings.modelAvailability,
+        script: project.script,
+        style: activeOptions.style,
+        aspect: activeOptions.aspectRatio,
+        length: activeOptions.length,
+        smartText: activeOptions.smartText,
+        onProgress: setAiProgress,
+        signal: controller.signal,
+      });
+
+      if (result.ok) {
+        currentTimeRef.current = 0;
+        setCurrentTime(0);
+        await onUpdateProject((current) => ({
+          ...current,
+          previousPlanSnapshot: current.scenePlan
+            ? {
+                scenePlan: current.scenePlan,
+                planSource: current.planSource ?? 'sample',
+                generatedWithModel: current.generatedWithModel,
+                targetLength: current.options.length,
+              }
+            : current.previousPlanSnapshot,
+          scenePlan: result.plan,
+          planSource: 'generated',
+          generatedWithModel: result.modelUsed,
+        }));
+      }
+    } finally {
+      abortControllerRef.current = null;
+      aiBusyRef.current = false;
+      setIsRegeneratingAll(false);
+    }
+  };
+
+  const handleUndoRegenerate = async () => {
+    if (!project?.previousPlanSnapshot) return;
+    const snap = project.previousPlanSnapshot;
+    setIsPlaying(false);
+    setEditingSceneId(null);
+    currentTimeRef.current = 0;
+    setCurrentTime(0);
+    setAiProgress({ stage: 'idle', activeModel: null, isRepair: false });
+
+    await onUpdateProject((current) => ({
+      ...current,
+      scenePlan: snap.scenePlan,
+      planSource: snap.planSource,
+      generatedWithModel: snap.generatedWithModel,
+      options: {
+        ...current.options,
+        aspectRatio: snap.scenePlan.aspect,
+        style: snap.scenePlan.style,
+        length: snap.targetLength ?? current.options.length,
+      },
+      previousPlanSnapshot: undefined,
+    }));
+  };
+
+  const handleRegenerateSingleScene = async (
+    scene: ScenePlanItem,
+    sceneIndex: number
+  ) => {
+    if (!project || aiBusyRef.current) return;
+    aiBusyRef.current = true;
+    setRegeneratingSceneId(scene.id);
+    setIsPlaying(false);
+    setAiProgress({ stage: 'idle', activeModel: null, isRepair: false });
+
+    const apiKey = await loadDecryptedApiKey().catch(() => null);
+    if (!apiKey) {
+      aiBusyRef.current = false;
+      setRegeneratingSceneId(null);
+      setAiProgress({
+        stage: 'error',
+        activeModel: null,
+        isRepair: false,
+        message: STRINGS.home.missingKeyBody,
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    try {
+      const result = await regenerateSingleSceneWithGemini({
+        apiKey,
+        selectedTextModel: settings.selectedTextModel,
+        modelAvailability: settings.modelAvailability,
+        script: project.script,
+        plan: activePlan,
+        sceneIndex,
+        smartText: activeOptions.smartText,
+        onProgress: setAiProgress,
+        signal: controller.signal,
+      });
+
+      if (result.ok) {
+        const nextPlan: ScenePlan = {
+          ...activePlan,
+          scenes: activePlan.scenes.map((item) =>
+            item.id === scene.id ? result.scene : item
+          ),
+        };
+        if (editingSceneId === scene.id) {
+          populateEditorFields(result.scene);
+        }
+        await onUpdateProject((current) => ({
+          ...current,
+          scenePlan: nextPlan,
+          generatedWithModel: result.modelUsed,
+        }));
+      }
+    } finally {
+      abortControllerRef.current = null;
+      aiBusyRef.current = false;
+      setRegeneratingSceneId(null);
+    }
   };
 
   const activeSceneIndex = useMemo(() => {
@@ -362,7 +662,7 @@ export default function StudioView({
             <h1 className="truncate text-lg font-semibold text-[#F3F4F8]">
               {project ? project.title : STRINGS.studio.title}
             </h1>
-            <p className="flex items-center gap-1.5 text-xs text-[#6F7689] tabular-nums">
+            <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[#6F7689] tabular-nums">
               {project ? (
                 <>
                   <Check
@@ -378,11 +678,30 @@ export default function StudioView({
               <span>{activeOptions.style}</span>
               <span aria-hidden="true">·</span>
               <span>{totalDuration.toFixed(1)}s</span>
+              <span aria-hidden="true">·</span>
+              {isSamplePlan ? (
+                <span className="font-medium text-amber-300">
+                  {STRINGS.studio.sampleBadge}
+                </span>
+              ) : (
+                <span className="font-mono text-[#8A87FA]">
+                  {project?.generatedWithModel || STRINGS.studio.generatedLabel}
+                </span>
+              )}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleCycleStyleLocally()}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#141721] px-3.5 text-xs font-medium text-[#E2E5EE] transition-colors duration-150 hover:bg-[#1B1F2C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap shrink-0"
+          >
+            <Palette className="h-4 w-4 text-[#8A87FA]" aria-hidden="true" />
+            <span>{STRINGS.studio.anotherStyleBtn}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -406,28 +725,73 @@ export default function StudioView({
         </div>
       </div>
 
-      {/* Honest Sample Plan Notice */}
-      <div
-        role="status"
-        className={`mb-5 flex items-start gap-3 rounded-2xl border p-4 ${
-          justCreatedNotice
-            ? 'border-[#6D6AF6]/45 bg-[#6D6AF6]/12'
-            : 'border-white/[0.08] bg-[#141721]'
-        }`}
-      >
-        <Info
-          className="mt-0.5 h-5 w-5 shrink-0 text-[#8A87FA]"
-          aria-hidden="true"
-        />
-        <div className="min-w-0">
-          <p className="text-sm font-semibold text-[#F3F4F8]">
-            {STRINGS.studio.phaseTwoNoticeTitle}
-          </p>
-          <p className="mt-0.5 text-xs leading-relaxed text-[#A1A7B8] sm:text-sm">
-            {STRINGS.studio.phaseTwoNoticeBody}
-          </p>
+      {/* Honest Sample vs Generated Notice */}
+      {isSamplePlan ? (
+        <div
+          role="status"
+          className="mb-5 flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#141721] p-4"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <Info
+              className="mt-0.5 h-5 w-5 shrink-0 text-amber-300"
+              aria-hidden="true"
+            />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[#F3F4F8]">
+                {STRINGS.studio.phaseTwoNoticeTitle}
+              </p>
+              <p className="mt-0.5 text-xs leading-relaxed text-[#A1A7B8] sm:text-sm">
+                {STRINGS.studio.phaseTwoNoticeBody}
+              </p>
+            </div>
+          </div>
+          {project?.script?.trim() ? (
+            <button
+              type="button"
+              disabled={isAiBusy}
+              onClick={() => void handleRegenerateAll()}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#7A77F8] disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{STRINGS.studio.generateFromScriptNow}</span>
+            </button>
+          ) : null}
         </div>
-      </div>
+      ) : justCreatedNotice ? (
+        <div
+          role="status"
+          className="mb-5 flex items-start gap-3 rounded-2xl border border-[#6D6AF6]/45 bg-[#6D6AF6]/12 p-4"
+        >
+          <Sparkles
+            className="mt-0.5 h-5 w-5 shrink-0 text-[#8A87FA]"
+            aria-hidden="true"
+          />
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-[#F3F4F8]">
+              {STRINGS.studio.generatedReadyNoticeTitle}
+            </p>
+            <p className="mt-0.5 text-xs leading-relaxed text-[#A1A7B8] sm:text-sm">
+              {STRINGS.studio.generatedReadyNoticeBody}
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {/* AI Generation / Single-Scene Regeneration Live Status */}
+      {aiProgress.stage !== 'idle' ? (
+        <div className="mb-5">
+          <GenerationStatusCard
+            progress={aiProgress}
+            onCancel={handleCancelAi}
+            showSettingsAction={
+              aiProgress.stage === 'error' &&
+              (aiProgress.message === STRINGS.generation.errorInvalidKey ||
+                aiProgress.message === STRINGS.home.missingKeyBody)
+            }
+            onOpenSettings={onOpenSettings}
+          />
+        </div>
+      ) : null}
 
       {/* Validation Warnings (if any) */}
       {validated.warnings.length > 0 ? (
@@ -477,7 +841,7 @@ export default function StudioView({
         <div className="min-w-0 flex-1 space-y-6">
           {/* Live Canvas Preview + Playback Bar */}
           <section aria-labelledby="studio-preview-heading">
-            <div className="mb-3 flex items-center justify-between gap-3">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h2
                   id="studio-preview-heading"
@@ -485,12 +849,25 @@ export default function StudioView({
                 >
                   {STRINGS.studio.previewHeading}
                 </h2>
-                <span aria-hidden="true" className="text-[#6F7689]">
-                  ·
-                </span>
-                <span className="text-xs font-medium text-[#8A87FA]">
-                  {STRINGS.studio.sampleBadge}
-                </span>
+                {isSamplePlan ? (
+                  <>
+                    <span aria-hidden="true" className="text-[#6F7689]">
+                      ·
+                    </span>
+                    <span className="text-xs font-medium text-amber-300">
+                      {STRINGS.studio.sampleBadge}
+                    </span>
+                  </>
+                ) : project?.generatedWithModel ? (
+                  <>
+                    <span aria-hidden="true" className="text-[#6F7689]">
+                      ·
+                    </span>
+                    <span className="font-mono text-xs text-[#8A87FA]">
+                      {project.generatedWithModel}
+                    </span>
+                  </>
+                ) : null}
               </div>
               <span className="text-xs text-[#6F7689] tabular-nums">
                 {activeOptions.aspectRatio} · {activePlan.fps} FPS ·{' '}
@@ -578,19 +955,50 @@ export default function StudioView({
                 <span aria-hidden="true" className="text-[#6F7689]">
                   ·
                 </span>
-                <span className="text-xs font-medium text-[#8A87FA]">
-                  {STRINGS.studio.sampleBadge} ({sceneRanges.length})
+                <span className="text-xs font-medium text-[#A1A7B8] tabular-nums">
+                  {isSamplePlan
+                    ? `${STRINGS.studio.sampleBadge} (${sceneRanges.length})`
+                    : `${sceneRanges.length}`}
                 </span>
               </div>
 
-              <button
-                type="button"
-                onClick={handleResetSamplePlan}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium text-[#A1A7B8] transition-colors duration-150 hover:bg-white/[0.05] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap"
-              >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{STRINGS.studio.resetSamplePlan}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {project?.previousPlanSnapshot ? (
+                  <button
+                    type="button"
+                    disabled={isAiBusy}
+                    onClick={() => void handleUndoRegenerate()}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 text-xs font-medium text-amber-200 transition-colors duration-150 hover:bg-amber-500/20 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{STRINGS.studio.undoRegenerateBtn}</span>
+                  </button>
+                ) : null}
+
+                {project?.script?.trim() && !isSamplePlan ? (
+                  <button
+                    type="button"
+                    disabled={isAiBusy}
+                    onClick={() => setRegenerateDialogOpen(true)}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#141721] px-3 text-xs font-medium text-[#E2E5EE] transition-colors duration-150 hover:bg-[#1B1F2C] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 text-[#8A87FA]" aria-hidden="true" />
+                    <span>{STRINGS.studio.regenerateAllBtn}</span>
+                  </button>
+                ) : null}
+
+                {isSamplePlan ? (
+                  <button
+                    type="button"
+                    disabled={isAiBusy}
+                    onClick={() => void handleResetSamplePlan()}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium text-[#A1A7B8] transition-colors duration-150 hover:bg-white/[0.05] hover:text-white disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{STRINGS.studio.resetSamplePlan}</span>
+                  </button>
+                ) : null}
+              </div>
             </div>
 
             <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-[#141721]">
@@ -598,6 +1006,8 @@ export default function StudioView({
                 const { scene, index, startTime } = range;
                 const isActive = index === activeSceneIndex;
                 const isEditing = editingSceneId === scene.id;
+                const isThisSceneRegenerating =
+                  regeneratingSceneId === scene.id;
 
                 return (
                   <div
@@ -606,7 +1016,8 @@ export default function StudioView({
                       isActive ? 'bg-[#6D6AF6]/[0.08]' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-2">
+                    {/* Scene Header & Tap-to-Seek */}
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                       <button
                         type="button"
                         onClick={() => handleJumpToScene(startTime)}
@@ -633,20 +1044,110 @@ export default function StudioView({
                         </span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openSceneEditor(scene)}
-                        aria-expanded={isEditing}
-                        aria-label={`${STRINGS.studio.editScene} ${index + 1}`}
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#1B1F2C] px-3 text-xs font-medium text-[#E2E5EE] transition-colors duration-150 hover:bg-[#242A3B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap shrink-0"
-                      >
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>
-                          {isEditing
-                            ? STRINGS.studio.closeEdit
-                            : STRINGS.studio.editScene}
+                      {/* Reorder + Edit + Delete Controls */}
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={index === 0 || isAiBusy}
+                          onClick={() => void handleMoveScene(index, -1)}
+                          aria-label={`${STRINGS.studio.moveSceneUpAria} (${index + 1})`}
+                          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-white/[0.08] bg-[#1B1F2C] text-[#A1A7B8] transition-colors hover:bg-[#242A3B] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={
+                            index === sceneRanges.length - 1 || isAiBusy
+                          }
+                          onClick={() => void handleMoveScene(index, 1)}
+                          aria-label={`${STRINGS.studio.moveSceneDownAria} (${index + 1})`}
+                          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-white/[0.08] bg-[#1B1F2C] text-[#A1A7B8] transition-colors hover:bg-[#242A3B] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <ArrowDown className="h-4 w-4" aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => openSceneEditor(scene)}
+                          aria-expanded={isEditing}
+                          aria-label={`${STRINGS.studio.editScene} ${index + 1}`}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#1B1F2C] px-3 text-xs font-medium text-[#E2E5EE] transition-colors duration-150 hover:bg-[#242A3B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {isEditing
+                              ? STRINGS.studio.closeEdit
+                              : STRINGS.studio.editScene}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={sceneRanges.length <= 1 || isAiBusy}
+                          title={
+                            sceneRanges.length <= 1
+                              ? STRINGS.studio.deleteSceneDisabledHint
+                              : STRINGS.studio.deleteSceneAria
+                          }
+                          onClick={() => void handleDeleteScene(scene.id)}
+                          aria-label={`${STRINGS.studio.deleteSceneAria} ${index + 1}`}
+                          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-white/[0.08] bg-[#1B1F2C] text-[#A1A7B8] transition-colors hover:border-red-500/35 hover:bg-red-500/12 hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Per-Scene Template Selector & Regenerate Single Scene Row */}
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.05] pt-2.5">
+                      <label className="flex items-center gap-2 text-xs text-[#A1A7B8]">
+                        <span className="shrink-0">
+                          {STRINGS.studio.changeTemplateLabel}:
                         </span>
-                      </button>
+                        <select
+                          value={scene.template}
+                          disabled={isAiBusy}
+                          onChange={(e) =>
+                            void handleChangeSceneTemplate(
+                              scene,
+                              e.target.value as SceneTemplate
+                            )
+                          }
+                          aria-label={`${STRINGS.studio.changeTemplateLabel} ${index + 1}`}
+                          className="min-h-[44px] rounded-xl border border-white/[0.08] bg-[#0E1119] px-3 text-xs font-medium text-[#F3F4F8] focus:border-[#6D6AF6]/70 focus:outline-none disabled:opacity-50"
+                        >
+                          {TEMPLATE_OPTIONS.map((tpl) => (
+                            <option key={tpl} value={tpl}>
+                              {STRINGS.studio.templates[tpl]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      {project ? (
+                        <button
+                          type="button"
+                          disabled={isAiBusy}
+                          onClick={() =>
+                            void handleRegenerateSingleScene(scene, index)
+                          }
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#6D6AF6]/35 bg-[#6D6AF6]/10 px-3.5 text-xs font-medium text-[#C5C3FF] transition-colors duration-150 hover:bg-[#6D6AF6]/20 hover:text-white disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${
+                              isThisSceneRegenerating ? 'animate-spin' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {isThisSceneRegenerating
+                              ? STRINGS.studio.regeneratingSceneLabel
+                              : STRINGS.studio.regenerateSceneBtn}
+                          </span>
+                        </button>
+                      ) : null}
                     </div>
 
                     {/* Inline Scene Text & Duration Editor */}
@@ -786,6 +1287,25 @@ export default function StudioView({
                           </div>
                         ) : null}
 
+                        <div>
+                          <label className="mb-1.5 block text-xs font-medium text-[#A1A7B8]">
+                            {STRINGS.studio.highlightWordsLabel}
+                          </label>
+                          <input
+                            type="text"
+                            value={editHighlightWords}
+                            onChange={(e) =>
+                              setEditHighlightWords(e.target.value)
+                            }
+                            className="min-h-[44px] w-full rounded-xl border border-white/[0.08] bg-[#141721] px-3 text-sm text-[#F3F4F8] focus:border-[#6D6AF6]/70 focus:outline-none"
+                          />
+                          {!activeOptions.smartText ? (
+                            <p className="mt-1 text-[11px] text-[#6F7689]">
+                              {STRINGS.studio.highlightWordsOffHint}
+                            </p>
+                          ) : null}
+                        </div>
+
                         <div className="flex flex-wrap items-end justify-between gap-3">
                           <div className="w-40">
                             <label className="mb-1.5 block text-xs font-medium text-[#A1A7B8]">
@@ -812,7 +1332,7 @@ export default function StudioView({
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleSaveSceneEdit(scene)}
+                              onClick={() => void handleSaveSceneEdit(scene)}
                               className="min-h-[44px] rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white hover:bg-[#7A77F8]"
                             >
                               {STRINGS.studio.saveScene}
@@ -871,7 +1391,7 @@ export default function StudioView({
           </div>
           <OptionsPanel
             options={activeOptions}
-            onChange={onOptionsChange}
+            onChange={(next) => void onOptionsChange(next)}
             supports1080p={capabilities?.mp4Supported1080p ?? null}
           />
         </aside>
@@ -928,7 +1448,7 @@ export default function StudioView({
               <div className="overflow-y-auto px-5 py-5 pb-8">
                 <OptionsPanel
                   options={activeOptions}
-                  onChange={onOptionsChange}
+                  onChange={(next) => void onOptionsChange(next)}
                   supports1080p={capabilities?.mp4Supported1080p ?? null}
                 />
               </div>
@@ -936,6 +1456,17 @@ export default function StudioView({
           </div>
         ) : null}
       </AnimatePresence>
+
+      <ConfirmDialog
+        open={regenerateDialogOpen}
+        title={STRINGS.studio.regenerateDialogTitle}
+        body={STRINGS.studio.regenerateDialogBody}
+        confirmLabel={STRINGS.studio.regenerateDialogConfirm}
+        cancelLabel={STRINGS.home.cancel}
+        tone="accent"
+        onConfirm={() => void handleRegenerateAll()}
+        onCancel={() => setRegenerateDialogOpen(false)}
+      />
 
       <ExportModal
         open={exportModalOpen}

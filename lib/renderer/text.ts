@@ -217,6 +217,9 @@ export function drawHighlightedLine(
     highlightWords?: string[];
     enableHighlight: boolean;
     fontSize: number;
+    fontWeight?: number;
+    fontFamily?: string;
+    maxWidth?: number;
   }
 ): void {
   const {
@@ -227,6 +230,9 @@ export function drawHighlightedLine(
     highlightWords,
     enableHighlight,
     fontSize,
+    fontWeight = 700,
+    fontFamily,
+    maxWidth,
   } = options;
 
   const highlightSet =
@@ -241,12 +247,37 @@ export function drawHighlightedLine(
     return;
   }
 
+  const resolvedFamily = fontFamily ?? resolveCanvasFontStacks().sans;
+  const baseFont = `${fontWeight} ${fontSize}px ${resolvedFamily}`;
+  const emphasizedFontSize = Math.round(fontSize * 1.12);
+  const emphasizedWeight = Math.min(800, fontWeight + 100);
+  const emphasizedFont = `${emphasizedWeight} ${emphasizedFontSize}px ${resolvedFamily}`;
+
   const words = line.split(' ');
+  const hitFlags = words.map((w) => highlightSet.has(normalizeMatchToken(w)));
+
+  ctx.save();
+  ctx.font = baseFont;
   const spaceWidth = ctx.measureText(' ').width;
-  const wordWidths = words.map((w) => ctx.measureText(w).width);
+  const wordWidths = words.map((w, idx) => {
+    ctx.font = hitFlags[idx] ? emphasizedFont : baseFont;
+    return ctx.measureText(w).width;
+  });
+
   const totalWidth =
     wordWidths.reduce((sum, w) => sum + w, 0) +
     Math.max(0, words.length - 1) * spaceWidth;
+
+  const scaleFit =
+    maxWidth && maxWidth > 0 && totalWidth > maxWidth
+      ? maxWidth / totalWidth
+      : 1;
+
+  if (scaleFit < 1) {
+    ctx.translate(x, y);
+    ctx.scale(scaleFit, scaleFit);
+    ctx.translate(-x, -y);
+  }
 
   let cursorX = align === 'center' ? x - totalWidth / 2 : x;
   ctx.textAlign = 'left';
@@ -254,33 +285,38 @@ export function drawHighlightedLine(
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     const wWidth = wordWidths[i];
-    const isHit = highlightSet.has(normalizeMatchToken(word));
+    const isHit = hitFlags[i];
+    const activeFontSize = isHit ? emphasizedFontSize : fontSize;
 
     if (isHit) {
       if (highlightBg) {
-        const padX = Math.max(4, fontSize * 0.14);
-        const padY = Math.max(3, fontSize * 0.08);
+        const padX = Math.max(5, activeFontSize * 0.14);
+        const padY = Math.max(3, activeFontSize * 0.08);
         ctx.save();
         ctx.fillStyle = highlightBg;
         ctx.beginPath();
         ctx.roundRect(
           cursorX - padX,
-          y - fontSize * 0.82 - padY,
+          y - activeFontSize * 0.84 - padY,
           wWidth + padX * 2,
-          fontSize * 1.05 + padY * 2,
-          Math.max(6, fontSize * 0.2)
+          activeFontSize * 1.08 + padY * 2,
+          Math.max(6, activeFontSize * 0.2)
         );
         ctx.fill();
         ctx.restore();
       }
+      ctx.font = emphasizedFont;
       ctx.fillStyle = highlightColor;
     } else {
+      ctx.font = baseFont;
       ctx.fillStyle = baseColor;
     }
 
     ctx.fillText(word, cursorX, y);
     cursorX += wWidth + spaceWidth;
   }
+
+  ctx.restore();
 }
 
 export function formatBengaliNumber(value: number): string {

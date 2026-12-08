@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Clapperboard, Home, Plus, Settings } from 'lucide-react';
 import {
@@ -45,6 +45,7 @@ export default function AppShell() {
   );
 
   const [projects, setProjects] = useState<VideoProject[]>([]);
+  const projectsRef = useRef<VideoProject[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [justCreatedNotice, setJustCreatedNotice] = useState(false);
@@ -54,11 +55,16 @@ export default function AppShell() {
   );
 
   useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
+
+  useEffect(() => {
     let mounted = true;
 
     Promise.all([listProjects(), getAppSettings()])
       .then(([loadedProjects, loadedSettings]) => {
         if (!mounted) return;
+        projectsRef.current = loadedProjects;
         setProjects(loadedProjects);
         setSettings(loadedSettings);
         if (loadedProjects.length > 0) {
@@ -82,56 +88,175 @@ export default function AppShell() {
   const activeProject =
     projects.find((item) => item.id === activeProjectId) ?? null;
 
-  const handleCreateOrSaveProject = useCallback(async () => {
-    const trimmed = scriptDraft.trim();
-    if (!trimmed) return;
+  const editingProject = editingProjectId
+    ? projects.find((item) => item.id === editingProjectId) ?? null
+    : null;
 
-    const now = Date.now();
-    const existing = editingProjectId
-      ? projects.find((item) => item.id === editingProjectId)
-      : undefined;
+  const homeActiveOptions = editingProject ? editingProject.options : draftOptions;
 
-    const projectToSave: VideoProject = existing
-      ? {
-          ...existing,
-          title: deriveProjectTitle(trimmed),
-          script: trimmed,
-          scenePlan:
-            existing.scenePlan ??
-            createDefaultSamplePlan(
-              existing.options.aspectRatio,
-              existing.options.style
+  const handleHomeOptionsChange = useCallback(
+    async (nextOptions: ProjectOptions) => {
+      if (!editingProjectId) {
+        setDraftOptions(nextOptions);
+        return;
+      }
+
+      const current = projectsRef.current.find(
+        (item) => item.id === editingProjectId
+      );
+      if (!current) {
+        setDraftOptions(nextOptions);
+        return;
+      }
+
+      const updated: VideoProject = {
+        ...current,
+        options: nextOptions,
+        updatedAt: Date.now(),
+      };
+
+      const nextList = projectsRef.current
+        .map((item) => (item.id === updated.id ? updated : item))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      projectsRef.current = nextList;
+      setProjects(nextList);
+
+      try {
+        await saveProject(updated);
+      } catch {
+        // Keep in-memory state responsive
+      }
+    },
+    [editingProjectId]
+  );
+
+  const handleSaveGeneratedProject = useCallback(
+    async (payload: {
+      script: string;
+      options: ProjectOptions;
+      plan: ScenePlan;
+      modelUsed: string;
+    }) => {
+      const trimmed = payload.script.trim();
+      if (!trimmed) return;
+
+      const now = Date.now();
+      const existing = editingProjectId
+        ? projectsRef.current.find((item) => item.id === editingProjectId)
+        : undefined;
+
+      const previousSnapshot =
+        existing?.scenePlan && existing.planSource === 'generated'
+          ? {
+              scenePlan: existing.scenePlan,
+              planSource: existing.planSource,
+              generatedWithModel: existing.generatedWithModel,
+              targetLength: existing.options.length,
+            }
+          : existing?.previousPlanSnapshot;
+
+      const projectToSave: VideoProject = existing
+        ? {
+            ...existing,
+            title: deriveProjectTitle(trimmed),
+            script: trimmed,
+            options: { ...payload.options },
+            scenePlan: payload.plan,
+            planSource: 'generated',
+            generatedWithModel: payload.modelUsed,
+            previousPlanSnapshot: previousSnapshot,
+            updatedAt: now,
+          }
+        : {
+            id: generateProjectId(),
+            title: deriveProjectTitle(trimmed),
+            script: trimmed,
+            options: { ...payload.options },
+            scenePlan: payload.plan,
+            planSource: 'generated',
+            generatedWithModel: payload.modelUsed,
+            createdAt: now,
+            updatedAt: now,
+          };
+
+      try {
+        await saveProject(projectToSave);
+      } catch {
+        // Proceed to Studio even if storage quota is constrained
+      }
+
+      const filtered = projectsRef.current.filter(
+        (item) => item.id !== projectToSave.id
+      );
+      const nextList = [projectToSave, ...filtered];
+      projectsRef.current = nextList;
+      setProjects(nextList);
+      setActiveProjectId(projectToSave.id);
+      setEditingProjectId(null);
+      setJustCreatedNotice(true);
+      setScreen('studio');
+    },
+    [editingProjectId]
+  );
+
+  const handleSaveDraftWithSample = useCallback(
+    async (scriptText: string, optionsSnapshot: ProjectOptions) => {
+      const trimmed = scriptText.trim();
+      if (!trimmed) return;
+
+      const now = Date.now();
+      const existing = editingProjectId
+        ? projectsRef.current.find((item) => item.id === editingProjectId)
+        : undefined;
+
+      const projectToSave: VideoProject = existing
+        ? {
+            ...existing,
+            title: deriveProjectTitle(trimmed),
+            script: trimmed,
+            options: { ...optionsSnapshot },
+            scenePlan:
+              existing.scenePlan ??
+              createDefaultSamplePlan(
+                optionsSnapshot.aspectRatio,
+                optionsSnapshot.style
+              ),
+            planSource: existing.planSource ?? 'sample',
+            updatedAt: now,
+          }
+        : {
+            id: generateProjectId(),
+            title: deriveProjectTitle(trimmed),
+            script: trimmed,
+            options: { ...optionsSnapshot },
+            scenePlan: createDefaultSamplePlan(
+              optionsSnapshot.aspectRatio,
+              optionsSnapshot.style
             ),
-          updatedAt: now,
-        }
-      : {
-          id: generateProjectId(),
-          title: deriveProjectTitle(trimmed),
-          script: trimmed,
-          options: { ...draftOptions },
-          scenePlan: createDefaultSamplePlan(
-            draftOptions.aspectRatio,
-            draftOptions.style
-          ),
-          createdAt: now,
-          updatedAt: now,
-        };
+            planSource: 'sample',
+            createdAt: now,
+            updatedAt: now,
+          };
 
-    try {
-      await saveProject(projectToSave);
-    } catch {
-      // Proceed to Studio even if storage quota is constrained
-    }
+      try {
+        await saveProject(projectToSave);
+      } catch {
+        // Proceed to Studio even if storage quota is constrained
+      }
 
-    setProjects((prev) => {
-      const filtered = prev.filter((item) => item.id !== projectToSave.id);
-      return [projectToSave, ...filtered];
-    });
-    setActiveProjectId(projectToSave.id);
-    setEditingProjectId(null);
-    setJustCreatedNotice(true);
-    setScreen('studio');
-  }, [draftOptions, editingProjectId, projects, scriptDraft]);
+      const filtered = projectsRef.current.filter(
+        (item) => item.id !== projectToSave.id
+      );
+      const nextList = [projectToSave, ...filtered];
+      projectsRef.current = nextList;
+      setProjects(nextList);
+      setActiveProjectId(projectToSave.id);
+      setEditingProjectId(null);
+      setJustCreatedNotice(false);
+      setScreen('studio');
+    },
+    [editingProjectId]
+  );
 
   const handleOpenProject = useCallback((project: VideoProject) => {
     setActiveProjectId(project.id);
@@ -146,13 +271,15 @@ export default function AppShell() {
       } catch {
         // Ignore IDB failure and update UI state
       }
-      setProjects((prev) => {
-        const next = prev.filter((item) => item.id !== projectId);
-        if (activeProjectId === projectId) {
-          setActiveProjectId(next[0]?.id ?? null);
-        }
-        return next;
-      });
+      const nextList = projectsRef.current.filter(
+        (item) => item.id !== projectId
+      );
+      projectsRef.current = nextList;
+      setProjects(nextList);
+
+      if (activeProjectId === projectId) {
+        setActiveProjectId(nextList[0]?.id ?? null);
+      }
       if (editingProjectId === projectId) {
         setEditingProjectId(null);
       }
@@ -160,60 +287,69 @@ export default function AppShell() {
     [activeProjectId, editingProjectId]
   );
 
+  const handleAtomicProjectUpdate = useCallback(
+    async (updater: (current: VideoProject) => VideoProject) => {
+      if (!activeProjectId) return;
+      const current = projectsRef.current.find(
+        (item) => item.id === activeProjectId
+      );
+      if (!current) return;
+
+      const updated: VideoProject = {
+        ...updater(current),
+        updatedAt: Date.now(),
+      };
+
+      const nextList = projectsRef.current
+        .map((item) => (item.id === updated.id ? updated : item))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      projectsRef.current = nextList;
+      setProjects(nextList);
+
+      try {
+        await saveProject(updated);
+      } catch {
+        // Keep in-memory state updated even if storage fails
+      }
+    },
+    [activeProjectId]
+  );
+
   const handleStudioOptionsChange = useCallback(
     async (nextOptions: ProjectOptions) => {
-      if (!activeProject) {
+      if (!activeProjectId) {
         setDraftOptions(nextOptions);
         return;
       }
 
-      const updated: VideoProject = {
-        ...activeProject,
+      await handleAtomicProjectUpdate((current) => ({
+        ...current,
         options: nextOptions,
-        updatedAt: Date.now(),
-      };
-
-      setProjects((prev) =>
-        prev
-          .map((item) => (item.id === updated.id ? updated : item))
-          .sort((a, b) => b.updatedAt - a.updatedAt)
-      );
-
-      try {
-        await saveProject(updated);
-      } catch {
-        // State stays responsive even if persistence fails
-      }
+        scenePlan: current.scenePlan
+          ? {
+              ...current.scenePlan,
+              aspect: nextOptions.aspectRatio,
+              style: nextOptions.style,
+            }
+          : current.scenePlan,
+      }));
     },
-    [activeProject]
+    [activeProjectId, handleAtomicProjectUpdate]
   );
 
   const handleStudioScenePlanChange = useCallback(
     async (nextPlan: ScenePlan) => {
-      if (!activeProject) {
+      if (!activeProjectId) {
         setDraftScenePlan(nextPlan);
         return;
       }
 
-      const updated: VideoProject = {
-        ...activeProject,
+      await handleAtomicProjectUpdate((current) => ({
+        ...current,
         scenePlan: nextPlan,
-        updatedAt: Date.now(),
-      };
-
-      setProjects((prev) =>
-        prev
-          .map((item) => (item.id === updated.id ? updated : item))
-          .sort((a, b) => b.updatedAt - a.updatedAt)
-      );
-
-      try {
-        await saveProject(updated);
-      } catch {
-        // Keep in-memory state updated
-      }
+      }));
     },
-    [activeProject]
+    [activeProjectId, handleAtomicProjectUpdate]
   );
 
   const handleStartNewScript = useCallback(() => {
@@ -331,23 +467,31 @@ export default function AppShell() {
                 <HomeView
                   script={scriptDraft}
                   onScriptChange={setScriptDraft}
-                  onCreateProject={handleCreateOrSaveProject}
+                  options={homeActiveOptions}
+                  onOptionsChange={handleHomeOptionsChange}
+                  settings={settings}
+                  onSaveGeneratedProject={handleSaveGeneratedProject}
+                  onSaveDraftWithSample={handleSaveDraftWithSample}
                   projects={projects}
                   projectsLoaded={projectsLoaded}
                   onOpenProject={handleOpenProject}
                   onDeleteProject={handleDeleteProject}
+                  onOpenSettings={() => setScreen('settings')}
                 />
               ) : null}
 
               {screen === 'studio' ? (
                 <StudioView
                   project={activeProject}
+                  settings={settings}
                   draftOptions={draftOptions}
                   draftScenePlan={draftScenePlan}
                   justCreatedNotice={justCreatedNotice}
                   onOptionsChange={handleStudioOptionsChange}
                   onScenePlanChange={handleStudioScenePlanChange}
+                  onUpdateProject={handleAtomicProjectUpdate}
                   onGoHome={handleEditCurrentInHome}
+                  onOpenSettings={() => setScreen('settings')}
                 />
               ) : null}
 

@@ -489,3 +489,479 @@ export function getExportDimensions(
     height: base,
   };
 }
+
+export function parseVideoLengthSeconds(length: '15s' | '30s' | '60s'): number {
+  if (length === '15s') return 15;
+  if (length === '60s') return 60;
+  return 30;
+}
+
+export function assessScriptLengthFit(
+  script: string,
+  targetLength: '15s' | '30s' | '60s'
+): {
+  status: 'ok' | 'too_short' | 'too_long';
+  wordCount: number;
+  targetSeconds: number;
+  recommendedLength: '15s' | '30s' | '60s';
+  message: string;
+} {
+  const trimmed = script.trim();
+  const wordCount = trimmed ? trimmed.split(/\s+/).filter(Boolean).length : 0;
+  const targetSeconds = parseVideoLengthSeconds(targetLength);
+
+  if (targetLength === '15s') {
+    if (wordCount < 5) {
+      return {
+        status: 'too_short',
+        wordCount,
+        targetSeconds,
+        recommendedLength: '15s',
+        message: `${wordCount} শব্দের স্ক্রিপ্টটি ১৫ সেকেন্ডের জন্য অনেক ছোট। আরও কয়েকটি তথ্য যোগ করলে দৃশ্যগুলো সুন্দরভাবে সাজানো যাবে।`,
+      };
+    }
+    if (wordCount > 48) {
+      const recommendedLength = wordCount <= 100 ? '30s' : '60s';
+      return {
+        status: 'too_long',
+        wordCount,
+        targetSeconds,
+        recommendedLength,
+        message: `${wordCount} শব্দের স্ক্রিপ্টটি ১৫ সেকেন্ডে স্বাচ্ছন্দ্যে পড়ার জন্য বেশ বড়। ${recommendedLength} বেছে নিতে পারেন, অথবা মূল ভাব সংক্ষেপ করে ১৫ সেকেন্ডে তৈরি করতে পারেন।`,
+      };
+    }
+  } else if (targetLength === '30s') {
+    if (wordCount < 12) {
+      return {
+        status: 'too_short',
+        wordCount,
+        targetSeconds,
+        recommendedLength: '15s',
+        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৩০ সেকেন্ডের জন্য কিছুটা ছোট। ১৫ সেকেন্ডে দৃশ্যগুলো আরও গতিশীল লাগবে।`,
+      };
+    }
+    if (wordCount > 100) {
+      return {
+        status: 'too_long',
+        wordCount,
+        targetSeconds,
+        recommendedLength: '60s',
+        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৩০ সেকেন্ডে পড়তে তাড়াহুড়ো হতে পারে। ৬০ সেকেন্ড নিলে প্রতিটি পয়েন্ট পড়ার সুযোগ থাকবে।`,
+      };
+    }
+  } else {
+    if (wordCount < 26) {
+      const recommendedLength = wordCount < 14 ? '15s' : '30s';
+      return {
+        status: 'too_short',
+        wordCount,
+        targetSeconds,
+        recommendedLength,
+        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৬০ সেকেন্ডের ভিডিওর জন্য অনেক ছোট। ${recommendedLength} নিলে দর্শকের মনোযোগ ধরে রাখা সহজ হবে।`,
+      };
+    }
+    if (wordCount > 210) {
+      return {
+        status: 'too_long',
+        wordCount,
+        targetSeconds,
+        recommendedLength: '60s',
+        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৬০ সেকেন্ডের জন্য খুব দীর্ঘ। চাইলে স্ক্রিপ্ট সংক্ষেপ করতে পারেন, অথবা মূল বিষয়গুলো নিয়ে ৬০ সেকেন্ডের সারসংক্ষেপ বানাতে পারেন।`,
+      };
+    }
+  }
+
+  return {
+    status: 'ok',
+    wordCount,
+    targetSeconds,
+    recommendedLength: targetLength,
+    message: '',
+  };
+}
+
+export function scriptContainsNumbers(script: string): boolean {
+  return /[0-9০-৯]/.test(script);
+}
+
+const CODE_OR_MARKUP_REGEX =
+  /(<\s*script|<\/\s*script|javascript:|=>\s*\{|\bfunction\s*\(|\beval\s*\(|\bimport\s+[\w*{])/i;
+
+function hasCodeOrMarkupInTexts(texts: Record<string, unknown>): boolean {
+  const inspect = (val: unknown): boolean => {
+    if (typeof val === 'string') return CODE_OR_MARKUP_REGEX.test(val);
+    if (Array.isArray(val)) return val.some(inspect);
+    if (val && typeof val === 'object') {
+      return Object.values(val as Record<string, unknown>).some(inspect);
+    }
+    return false;
+  };
+  return inspect(texts);
+}
+
+function collectSceneTextTokens(texts: SceneTexts): string {
+  const parts = [
+    texts.headline,
+    texts.subtitle ?? '',
+    texts.quoteAuthor ?? '',
+    ...(texts.items ?? []),
+    ...(texts.bars?.map((b) => b.label) ?? []),
+  ];
+  return parts.join(' ').toLowerCase();
+}
+
+function filterGroundedHighlights(
+  rawWords: unknown,
+  texts: SceneTexts,
+  smartText: boolean
+): string[] | undefined {
+  if (!smartText || !Array.isArray(rawWords)) {
+    return undefined;
+  }
+  const haystack = collectSceneTextTokens(texts);
+  const cleaned = rawWords
+    .filter((w): w is string => typeof w === 'string')
+    .map((w) => w.replace(/[।,!?;:'"()[\]{}]/g, '').trim())
+    .filter((w) => w.length > 0 && haystack.includes(w.toLowerCase()));
+
+  const unique = Array.from(new Set(cleaned)).slice(0, 3);
+  return unique.length > 0 ? unique : undefined;
+}
+
+function validateStrictSceneItem(
+  raw: unknown,
+  index: number,
+  allowNumericVisuals: boolean,
+  smartText: boolean
+): { scene?: ScenePlanItem; errors: string[] } {
+  const errors: string[] = [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { errors: [`Scene ${index + 1} must be an object.`] };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const template =
+    typeof obj.template === 'string' &&
+    VALID_TEMPLATES.has(obj.template as SceneTemplate)
+      ? (obj.template as SceneTemplate)
+      : null;
+
+  if (!template) {
+    errors.push(
+      `Scene ${index + 1}: invalid template "${String(obj.template)}". Allowed: kinetic_title, bullet_list, big_number, quote, bar_chart, outro.`
+    );
+  }
+
+  const transition =
+    typeof obj.transition === 'string' &&
+    VALID_TRANSITIONS.has(obj.transition as SceneTransition)
+      ? (obj.transition as SceneTransition)
+      : null;
+
+  if (!transition) {
+    errors.push(
+      `Scene ${index + 1}: invalid transition "${String(obj.transition)}". Allowed: fade, slide, zoom, wipe.`
+    );
+  }
+
+  const durationRaw = Number(obj.duration);
+  if (!Number.isFinite(durationRaw) || durationRaw < 1.2 || durationRaw > 15) {
+    errors.push(
+      `Scene ${index + 1}: duration must be a number between 1.2 and 15 seconds.`
+    );
+  }
+
+  if (!obj.background || typeof obj.background !== 'object' || Array.isArray(obj.background)) {
+    errors.push(`Scene ${index + 1}: background object is required.`);
+  } else {
+    const bg = obj.background as Record<string, unknown>;
+    if (
+      bg.kind !== 'solid' &&
+      bg.kind !== 'gradient' &&
+      bg.kind !== 'radial'
+    ) {
+      errors.push(`Scene ${index + 1}: background.kind must be solid, gradient, or radial.`);
+    }
+    if (!isSafeColor(bg.primary) || !isSafeColor(bg.secondary)) {
+      errors.push(`Scene ${index + 1}: background.primary and background.secondary must be valid hex colors.`);
+    }
+  }
+
+  if (!obj.texts || typeof obj.texts !== 'object' || Array.isArray(obj.texts)) {
+    errors.push(`Scene ${index + 1}: texts object is required.`);
+  } else {
+    const textsObj = obj.texts as Record<string, unknown>;
+    if (hasCodeOrMarkupInTexts(textsObj)) {
+      errors.push(`Scene ${index + 1}: texts must contain plain text only, never code or HTML.`);
+    }
+    const headline =
+      typeof textsObj.headline === 'string' ? textsObj.headline.trim() : '';
+    if (!headline) {
+      errors.push(`Scene ${index + 1}: texts.headline must be a non-empty string.`);
+    } else if (headline.length > 160) {
+      errors.push(`Scene ${index + 1}: texts.headline is too long (${headline.length} chars, max 160).`);
+    }
+
+    if (template === 'bullet_list') {
+      const items = Array.isArray(textsObj.items)
+        ? textsObj.items.filter(
+            (item): item is string => typeof item === 'string' && item.trim().length > 0
+          )
+        : [];
+      if (items.length < 2) {
+        errors.push(`Scene ${index + 1}: bullet_list requires at least 2 items in texts.items.`);
+      }
+    }
+
+    if (template === 'big_number') {
+      if (!allowNumericVisuals) {
+        errors.push(
+          `Scene ${index + 1}: script contains no numbers; do not use big_number, choose kinetic_title, bullet_list, or quote instead.`
+        );
+      } else if (!Number.isFinite(Number(textsObj.metricValue))) {
+        errors.push(`Scene ${index + 1}: big_number requires a finite number in texts.metricValue.`);
+      }
+    }
+
+    if (template === 'bar_chart') {
+      if (!allowNumericVisuals) {
+        errors.push(
+          `Scene ${index + 1}: script contains no numbers; do not use bar_chart, choose kinetic_title or bullet_list instead.`
+        );
+      } else {
+        const bars = Array.isArray(textsObj.bars) ? textsObj.bars : [];
+        const validBars = bars.filter((entry) => {
+          if (!entry || typeof entry !== 'object') return false;
+          const b = entry as Record<string, unknown>;
+          return (
+            typeof b.label === 'string' &&
+            b.label.trim().length > 0 &&
+            Number.isFinite(Number(b.value)) &&
+            Number(b.value) > 0
+          );
+        });
+        if (validBars.length < 2) {
+          errors.push(`Scene ${index + 1}: bar_chart requires at least 2 valid {label, value} entries in texts.bars.`);
+        }
+      }
+    }
+  }
+
+  if (errors.length > 0 || !template || !transition) {
+    return { errors };
+  }
+
+  const dummyWarnings: string[] = [];
+  const bg = sanitizeBackground(obj.background, dummyWarnings, index);
+  const texts = sanitizeTexts(obj.texts, template, dummyWarnings, index);
+  const id =
+    typeof obj.id === 'string' && obj.id.trim().length > 0
+      ? obj.id.trim().slice(0, 60)
+      : `gen-scene-${index + 1}-${Date.now()}`;
+
+  return {
+    errors: [],
+    scene: {
+      id,
+      duration: Math.round(durationRaw * 10) / 10,
+      template,
+      background: bg,
+      texts,
+      highlightWords: filterGroundedHighlights(
+        obj.highlightWords,
+        texts,
+        smartText
+      ),
+      transition,
+    },
+  };
+}
+
+export function validateGeneratedScenePlanResponse(
+  raw: unknown,
+  context: {
+    aspect: AspectRatio;
+    style: VideoStyle;
+    targetLengthSeconds: number;
+    smartText: boolean;
+    sourceScript: string;
+  }
+):
+  | { ok: true; plan: ScenePlan; warnings: string[] }
+  | { ok: false; errors: string[] } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, errors: ['Root response must be a JSON object.'] };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.scenes)) {
+    return { ok: false, errors: ['"scenes" must be an array.'] };
+  }
+
+  if (obj.scenes.length < 2 || obj.scenes.length > 18) {
+    return {
+      ok: false,
+      errors: [`"scenes" length must be between 2 and 18 (got ${obj.scenes.length}).`],
+    };
+  }
+
+  const allowNumericVisuals = scriptContainsNumbers(context.sourceScript);
+  const allErrors: string[] = [];
+  const scenes: ScenePlanItem[] = [];
+
+  obj.scenes.forEach((rawScene, index) => {
+    const res = validateStrictSceneItem(
+      rawScene,
+      index,
+      allowNumericVisuals,
+      context.smartText
+    );
+    if (res.errors.length > 0) {
+      allErrors.push(...res.errors);
+    } else if (res.scene) {
+      scenes.push(res.scene);
+    }
+  });
+
+  if (allErrors.length > 0) {
+    return { ok: false, errors: allErrors.slice(0, 10) };
+  }
+
+  const rawTotal = scenes.reduce((sum, s) => sum + s.duration, 0);
+  const tolerance = Math.max(2.0, context.targetLengthSeconds * 0.12);
+  if (Math.abs(rawTotal - context.targetLengthSeconds) > tolerance) {
+    return {
+      ok: false,
+      errors: [
+        `Total duration (${rawTotal.toFixed(1)}s) must be close to target length (${context.targetLengthSeconds}s). Adjust scene durations so they sum to ${context.targetLengthSeconds}s.`,
+      ],
+    };
+  }
+
+  // Normalize durations cleanly to hit targetLengthSeconds at 0.1s precision
+  const scale = context.targetLengthSeconds / rawTotal;
+  const normalized = scenes.map((s) => ({
+    ...s,
+    duration: Math.max(1.2, Math.round(s.duration * scale * 10) / 10),
+  }));
+  const currentSum = normalized.reduce((sum, s) => sum + s.duration, 0);
+  const diff = Math.round((context.targetLengthSeconds - currentSum) * 10) / 10;
+  if (normalized.length > 0 && Math.abs(diff) > 0) {
+    const lastIdx = normalized.length - 1;
+    const adjustedLast = Math.round((normalized[lastIdx].duration + diff) * 10) / 10;
+    if (adjustedLast >= 1.2) {
+      normalized[lastIdx] = {
+        ...normalized[lastIdx],
+        duration: adjustedLast,
+      };
+    }
+  }
+
+  const plan: ScenePlan = {
+    version: 1,
+    aspect: context.aspect,
+    fps: SCENE_PLAN_FPS,
+    style: context.style,
+    scenes: normalized,
+  };
+
+  return { ok: true, plan, warnings: [] };
+}
+
+export function validateSingleGeneratedScene(
+  raw: unknown,
+  context: {
+    smartText: boolean;
+    targetDuration: number;
+    sourceScript: string;
+    sceneIndex: number;
+  }
+): { ok: true; scene: ScenePlanItem } | { ok: false; errors: string[] } {
+  let candidate = raw;
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    !Array.isArray(raw) &&
+    'scene' in (raw as Record<string, unknown>)
+  ) {
+    candidate = (raw as Record<string, unknown>).scene;
+  }
+
+  const res = validateStrictSceneItem(
+    candidate,
+    context.sceneIndex,
+    scriptContainsNumbers(context.sourceScript),
+    context.smartText
+  );
+
+  if (res.errors.length > 0 || !res.scene) {
+    return { ok: false, errors: res.errors };
+  }
+
+  return {
+    ok: true,
+    scene: {
+      ...res.scene,
+      duration: Math.round(Math.min(15, Math.max(1.2, context.targetDuration)) * 10) / 10,
+    },
+  };
+}
+
+export function adaptSceneTemplate(
+  scene: ScenePlanItem,
+  nextTemplate: SceneTemplate
+): ScenePlanItem {
+  if (scene.template === nextTemplate) {
+    return scene;
+  }
+
+  const nextTexts: SceneTexts = { ...scene.texts };
+
+  if (nextTemplate === 'bullet_list') {
+    if (!nextTexts.items || nextTexts.items.length === 0) {
+      const candidates = [
+        nextTexts.subtitle,
+        nextTexts.quoteAuthor,
+        nextTexts.headline,
+      ]
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .slice(0, 3);
+      nextTexts.items =
+        candidates.length >= 2
+          ? candidates
+          : [nextTexts.headline, nextTexts.subtitle || 'মূল বক্তব্য'];
+    }
+  } else if (nextTemplate === 'big_number') {
+    if (!Number.isFinite(nextTexts.metricValue)) {
+      const match = `${nextTexts.headline} ${nextTexts.subtitle ?? ''}`.match(
+        /[0-9০-৯]+/
+      );
+      if (match) {
+        const ascii = match[0].replace(/[০-৯]/g, (d) =>
+          String('০১২৩৪৫৬৭৮৯'.indexOf(d))
+        );
+        nextTexts.metricValue = Number(ascii) || 1;
+      } else {
+        nextTexts.metricValue = 100;
+      }
+    }
+  } else if (nextTemplate === 'bar_chart') {
+    if (!nextTexts.bars || nextTexts.bars.length < 2) {
+      nextTexts.bars = [
+        { label: nextTexts.items?.[0] || 'ধাপ ১', value: 45 },
+        { label: nextTexts.items?.[1] || 'ধাপ ২', value: 75 },
+        { label: nextTexts.items?.[2] || 'ধাপ ৩', value: 92 },
+      ];
+    }
+  } else if (nextTemplate === 'quote') {
+    if (!nextTexts.quoteAuthor && nextTexts.subtitle) {
+      nextTexts.quoteAuthor = nextTexts.subtitle.slice(0, 60);
+    }
+  }
+
+  return {
+    ...scene,
+    template: nextTemplate,
+    texts: nextTexts,
+  };
+}
