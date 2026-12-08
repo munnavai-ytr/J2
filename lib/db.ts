@@ -389,6 +389,7 @@ function sanitizeStyleProfileInput(raw: unknown): ReferenceStyleProfile | null {
       ? Number(obj.sourceDurationSec)
       : undefined,
     analysisMethod:
+      obj.analysisMethod === 'files_api' ||
       obj.analysisMethod === 'video_inline' ||
       obj.analysisMethod === 'frames_fallback' ||
       obj.analysisMethod === 'manual'

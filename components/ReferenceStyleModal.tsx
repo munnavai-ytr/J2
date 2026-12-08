@@ -6,8 +6,10 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Film,
   Loader2,
   Palette,
+  Scissors,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -21,14 +23,21 @@ import {
   saveStyleProfile,
 } from '@/lib/db';
 import {
+  MAX_REFERENCE_VIDEO_SECONDS,
+  ReferenceStageError,
   analyzeReferenceVideoStyle,
-  validateReferenceVideoFile,
+  formatVideoDurationClock,
+  formatVideoSizeMb,
+  inspectReferenceVideoFile,
+  type ReferenceAnalysisMode,
   type ValidatedReferenceVideo,
 } from '@/lib/reference-style';
 import { STRINGS } from '@/lib/strings';
 import type {
   AppSettingsRecord,
   MotionEnergy,
+  ReferenceAnalysisProgress,
+  ReferenceAnalysisStage,
   ReferenceStyleProfile,
   SubtitleLookPreset,
   VideoStyle,
@@ -42,6 +51,19 @@ interface ReferenceStyleModalProps {
   onRemoveStyle: () => Promise<void>;
   onOpenSettings: () => void;
   onClose: () => void;
+}
+
+interface SelectedFileMeta {
+  fileName: string;
+  fileSizeBytes: number;
+  durationSec: number | null;
+  accepted: boolean;
+}
+
+interface StageErrorInfo {
+  stage: ReferenceAnalysisStage;
+  message: string;
+  isCompressionFailure: boolean;
 }
 
 const STYLE_CHOICES: readonly VideoStyle[] = [
@@ -63,6 +85,8 @@ const SUBTITLE_LOOK_CHOICES: readonly SubtitleLookPreset[] = [
   'accent_outline',
 ];
 
+const SECTION_PRESET_SECONDS = [30, 60, 120, 180] as const;
+
 export default function ReferenceStyleModal({
   open,
   activeStyle,
@@ -76,13 +100,21 @@ export default function ReferenceStyleModal({
   const [draftProfile, setDraftProfile] =
     useState<ReferenceStyleProfile | null>(null);
 
+  const [fileMeta, setFileMeta] = useState<SelectedFileMeta | null>(null);
   const [selectedVideo, setSelectedVideo] =
     useState<ValidatedReferenceVideo | null>(null);
+  const [trimStartSec, setTrimStartSec] = useState(0);
+  const [trimLengthSec, setTrimLengthSec] = useState(MAX_REFERENCE_VIDEO_SECONDS);
+
   const [consentChecked, setConsentChecked] = useState(false);
-  const [analyzeStage, setAnalyzeStage] = useState<
-    'idle' | 'video_inline' | 'frames_fallback'
-  >('idle');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [progress, setProgress] = useState<ReferenceAnalysisProgress>({
+    stage: 'idle',
+  });
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [analysisSummaryNote, setAnalysisSummaryNote] = useState<string | null>(
+    null
+  );
+  const [errorInfo, setErrorInfo] = useState<StageErrorInfo | null>(null);
   const [missingKeyError, setMissingKeyError] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -109,13 +141,13 @@ export default function ReferenceStyleModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && analyzeStage === 'idle') {
+      if (e.key === 'Escape' && progress.stage === 'idle') {
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, analyzeStage, onClose]);
+  }, [open, progress.stage, onClose]);
 
   useEffect(() => {
     return () => {
@@ -123,12 +155,15 @@ export default function ReferenceStyleModal({
     };
   }, []);
 
+  const isBusy = progress.stage !== 'idle';
+
   const handleClose = () => {
-    if (analyzeStage !== 'idle') {
+    if (isBusy) {
       abortControllerRef.current?.abort();
-      setAnalyzeStage('idle');
+      setProgress({ stage: 'idle' });
     }
-    setErrorMsg(null);
+    setErrorInfo(null);
+    setStatusNotice(null);
     setMissingKeyError(false);
     onClose();
   };
@@ -140,66 +175,178 @@ export default function ReferenceStyleModal({
     event.target.value = '';
     if (!file) return;
 
-    setErrorMsg(null);
+    setErrorInfo(null);
+    setStatusNotice(null);
+    setAnalysisSummaryNote(null);
     setMissingKeyError(false);
     setSelectedVideo(null);
+    setConsentChecked(false);
+    setFileMeta({
+      fileName: file.name,
+      fileSizeBytes: file.size,
+      durationSec: null,
+      accepted: false,
+    });
+    setProgress({ stage: 'reading' });
 
     try {
-      const validated = await validateReferenceVideoFile(file);
-      setSelectedVideo(validated);
-      setConsentChecked(false);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error && err.message
-          ? err.message
-          : STRINGS.referenceStyle.invalidVideoError
+      const inspection = await inspectReferenceVideoFile(file);
+      if (!inspection.accepted) {
+        setFileMeta({
+          fileName: inspection.fileName,
+          fileSizeBytes: inspection.fileSizeBytes,
+          durationSec: inspection.durationSec,
+          accepted: false,
+        });
+        setErrorInfo({
+          stage: inspection.stage,
+          message: inspection.reason,
+          isCompressionFailure: false,
+        });
+        return;
+      }
+
+      const v = inspection.video;
+      setFileMeta({
+        fileName: v.file.name,
+        fileSizeBytes: v.fileSizeBytes,
+        durationSec: v.durationSec,
+        accepted: true,
+      });
+      setSelectedVideo(v);
+      setTrimStartSec(v.defaultTrimStartSec);
+      setTrimLengthSec(
+        Math.max(
+          5,
+          Math.min(
+            MAX_REFERENCE_VIDEO_SECONDS,
+            Math.round(v.defaultTrimEndSec - v.defaultTrimStartSec)
+          )
+        )
       );
+    } catch (err) {
+      setErrorInfo({
+        stage: 'reading',
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : STRINGS.referenceStyle.invalidVideoError,
+        isCompressionFailure: false,
+      });
+    } finally {
+      setProgress({ stage: 'idle' });
     }
   };
 
-  const handleAnalyze = async () => {
-    if (!selectedVideo || !consentChecked || analyzeStage !== 'idle') return;
-    setErrorMsg(null);
+  const handleCancelAnalyze = () => {
+    abortControllerRef.current?.abort();
+  };
+
+  const runAnalysis = async (mode: ReferenceAnalysisMode) => {
+    if (!selectedVideo || !consentChecked || isBusy) return;
+    setErrorInfo(null);
+    setStatusNotice(null);
+    setAnalysisSummaryNote(null);
     setMissingKeyError(false);
 
     const apiKey = await loadDecryptedApiKey().catch(() => null);
     if (!apiKey) {
       setMissingKeyError(true);
-      setErrorMsg(STRINGS.referenceStyle.missingKeyError);
+      setErrorInfo({
+        stage: 'reading',
+        message: STRINGS.referenceStyle.missingKeyError,
+        isCompressionFailure: false,
+      });
       return;
     }
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    setAnalyzeStage('video_inline');
+
+    const effectiveTrimStart = selectedVideo.needsSectionPick
+      ? Math.max(0, Math.min(trimStartSec, selectedVideo.durationSec - 1))
+      : 0;
+    const effectiveTrimEnd = selectedVideo.needsSectionPick
+      ? Math.min(
+          selectedVideo.durationSec,
+          effectiveTrimStart + Math.min(MAX_REFERENCE_VIDEO_SECONDS, Math.max(5, trimLengthSec))
+        )
+      : selectedVideo.durationSec;
+
+    setProgress({
+      stage:
+        mode === 'frames_only'
+          ? 'frames_fallback'
+          : mode === 'upload_original_after_warning'
+            ? 'uploading'
+            : 'compressing',
+      percent: mode === 'upload_original_after_warning' ? undefined : 0,
+    });
 
     try {
-      const { profile } = await analyzeReferenceVideoStyle({
+      const result = await analyzeReferenceVideoStyle({
         apiKey,
         validatedVideo: selectedVideo,
         hasUserConsent: true,
         selectedTextModel: settings.selectedTextModel,
         modelAvailability: settings.modelAvailability,
-        onStageChange: (st) => setAnalyzeStage(st),
+        mode,
+        trimStartSec: effectiveTrimStart,
+        trimEndSec: effectiveTrimEnd,
+        onProgress: (nextProgress) => {
+          setProgress(nextProgress);
+        },
         signal: controller.signal,
       });
 
-      setDraftProfile(profile);
-      await saveStyleProfile(profile).catch(() => {});
+      setDraftProfile(result.profile);
+      await saveStyleProfile(result.profile).catch(() => {});
       const updatedList = await listStyleProfiles().catch(() => []);
       setSavedStyles(updatedList);
-      setSelectedVideo(null);
-    } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
-        setErrorMsg(
-          err instanceof Error && err.message
-            ? err.message
-            : STRINGS.generation.errorGeneric
+
+      if (result.profile.analysisMethod === 'files_api') {
+        const sizeNote = result.compressedSizeBytes
+          ? ` (${formatVideoSizeMb(result.compressedSizeBytes)})`
+          : '';
+        setAnalysisSummaryNote(
+          result.usedOriginalWithoutCompression
+            ? STRINGS.referenceStyle.originalUploadNote
+            : `${STRINGS.referenceStyle.compressedSummaryNote}${sizeNote}`
         );
+      } else {
+        setAnalysisSummaryNote(null);
+      }
+
+      setSelectedVideo(null);
+      setFileMeta(null);
+    } catch (err) {
+      if (
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        setStatusNotice(STRINGS.referenceStyle.canceledNotice);
+      } else if (err instanceof ReferenceStageError) {
+        if (err.isAuthError) {
+          setMissingKeyError(true);
+        }
+        setErrorInfo({
+          stage: err.stage,
+          message: err.message,
+          isCompressionFailure: err.stage === 'compressing',
+        });
+      } else {
+        setErrorInfo({
+          stage: 'analyzing',
+          message:
+            err instanceof Error && err.message
+              ? err.message
+              : STRINGS.generation.errorGeneric,
+          isCompressionFailure: false,
+        });
       }
     } finally {
       abortControllerRef.current = null;
-      setAnalyzeStage('idle');
+      setProgress({ stage: 'idle' });
     }
   };
 
@@ -234,7 +381,22 @@ export default function ReferenceStyleModal({
     onClose();
   };
 
-  const isBusy = analyzeStage !== 'idle';
+  const maxTrimStart = selectedVideo
+    ? Math.max(0, Math.floor(selectedVideo.durationSec - 5))
+    : 0;
+  const maxSectionLen = selectedVideo
+    ? Math.max(
+        5,
+        Math.min(
+          MAX_REFERENCE_VIDEO_SECONDS,
+          Math.floor(selectedVideo.durationSec - trimStartSec)
+        )
+      )
+    : MAX_REFERENCE_VIDEO_SECONDS;
+  const clampedTrimLength = Math.min(trimLengthSec, maxSectionLen);
+  const clampedTrimEnd = selectedVideo
+    ? Math.min(selectedVideo.durationSec, trimStartSec + clampedTrimLength)
+    : 0;
 
   return (
     <AnimatePresence>
@@ -314,17 +476,143 @@ export default function ReferenceStyleModal({
                       aria-hidden="true"
                     />
                     <span className="truncate text-xs font-medium text-[#F3F4F8] sm:text-sm">
-                      {selectedVideo
-                        ? `${selectedVideo.file.name} (${selectedVideo.durationSec}s · ${(selectedVideo.file.size / (1024 * 1024)).toFixed(1)} MB)`
-                        : STRINGS.referenceStyle.uploadLabel}
+                      {fileMeta ? fileMeta.fileName : STRINGS.referenceStyle.uploadLabel}
                     </span>
                   </span>
                 </button>
+
                 <p className="mt-2 text-[11px] text-[#6F7689]">
                   {STRINGS.referenceStyle.limitsRule}
                 </p>
 
-                {/* Consent & Google Privacy Gate */}
+                {/* File Size & Length Info Card (shown for accepted OR rejected files) */}
+                {fileMeta ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.08] bg-[#141724] px-3.5 py-2.5 text-xs">
+                    <Film
+                      className="h-4 w-4 shrink-0 text-[#8A87FA]"
+                      aria-hidden="true"
+                    />
+                    <span className="text-[#A1A7B8]">
+                      {STRINGS.referenceStyle.fileInfoSizeLabel}{' '}
+                      <strong className="text-[#F3F4F8]">
+                        {formatVideoSizeMb(fileMeta.fileSizeBytes)}
+                      </strong>
+                    </span>
+                    <span className="text-[#6F7689]" aria-hidden="true">
+                      •
+                    </span>
+                    <span className="text-[#A1A7B8]">
+                      {STRINGS.referenceStyle.fileInfoDurationLabel}{' '}
+                      <strong className="text-[#F3F4F8]">
+                        {fileMeta.durationSec !== null
+                          ? formatVideoDurationClock(fileMeta.durationSec)
+                          : 'অজানা'}
+                      </strong>
+                    </span>
+                  </div>
+                ) : null}
+
+                {/* Section Picker when video > 3 minutes (+2s tolerance) */}
+                {selectedVideo && selectedVideo.needsSectionPick ? (
+                  <div className="mt-4 space-y-3 rounded-xl border border-[#6D6AF6]/35 bg-[#161A2B] p-3.5 text-xs">
+                    <div className="flex items-start gap-2.5">
+                      <Scissors
+                        className="mt-0.5 h-4 w-4 shrink-0 text-[#8A87FA]"
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <p className="font-semibold text-[#F3F4F8]">
+                          {STRINGS.referenceStyle.sectionPickerTitle}
+                        </p>
+                        <p className="mt-1 leading-relaxed text-[#A1A7B8]">
+                          {STRINGS.referenceStyle.sectionPickerBody}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5 pt-1">
+                      <div>
+                        <div className="mb-1 flex items-center justify-between text-[11px] text-[#C5CAD8]">
+                          <span>{STRINGS.referenceStyle.sectionStartLabel}</span>
+                          <span className="font-mono font-semibold text-white">
+                            {formatVideoDurationClock(trimStartSec)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={maxTrimStart}
+                          step={1}
+                          disabled={isBusy}
+                          value={Math.min(trimStartSec, maxTrimStart)}
+                          onChange={(e) => {
+                            const nextStart = Number(e.target.value);
+                            setTrimStartSec(nextStart);
+                            const remaining = Math.max(
+                              5,
+                              Math.floor(selectedVideo.durationSec - nextStart)
+                            );
+                            if (trimLengthSec > remaining) {
+                              setTrimLengthSec(
+                                Math.min(MAX_REFERENCE_VIDEO_SECONDS, remaining)
+                              );
+                            }
+                          }}
+                          className="h-8 w-full cursor-pointer accent-[#6D6AF6]"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="mb-1 flex items-center justify-between text-[11px] text-[#C5CAD8]">
+                          <span>{STRINGS.referenceStyle.sectionLengthLabel}</span>
+                          <span className="font-mono font-semibold text-white">
+                            {formatVideoDurationClock(clampedTrimLength)}
+                          </span>
+                        </div>
+                        <div className="mb-2 flex flex-wrap gap-1.5">
+                          {SECTION_PRESET_SECONDS.filter(
+                            (sec) => sec <= maxSectionLen
+                          ).map((sec) => (
+                            <button
+                              key={sec}
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setTrimLengthSec(sec)}
+                              className={`min-h-[36px] rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
+                                clampedTrimLength === sec
+                                  ? 'bg-[#6D6AF6] text-white'
+                                  : 'bg-[#10131C] text-[#C5CAD8] hover:bg-white/[0.08]'
+                              }`}
+                            >
+                              {sec >= 60 ? `${sec / 60} মি.` : `${sec} সে.`}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="range"
+                          min={5}
+                          max={maxSectionLen}
+                          step={1}
+                          disabled={isBusy}
+                          value={clampedTrimLength}
+                          onChange={(e) => setTrimLengthSec(Number(e.target.value))}
+                          className="h-8 w-full cursor-pointer accent-[#6D6AF6]"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between rounded-lg bg-[#10131C] px-3 py-2 text-[11px] text-[#D2D6E2]">
+                        <span>{STRINGS.referenceStyle.sectionSelectedRangeLabel}</span>
+                        <span className="font-mono font-semibold text-[#9E9BFF]">
+                          {formatVideoDurationClock(trimStartSec)} –{' '}
+                          {formatVideoDurationClock(clampedTrimEnd)} (
+                          {formatVideoDurationClock(clampedTrimLength)})
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Consent & Analyze Gate */}
                 {selectedVideo ? (
                   <div className="mt-4 space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs">
                     <div className="flex items-start gap-2.5">
@@ -355,46 +643,102 @@ export default function ReferenceStyleModal({
                       </span>
                     </label>
 
-                    <button
-                      type="button"
-                      disabled={!consentChecked || isBusy}
-                      onClick={() => void handleAnalyze()}
-                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#7A77F8] disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {isBusy ? (
-                        <>
-                          <Loader2
-                            className="h-4 w-4 animate-spin"
-                            aria-hidden="true"
-                          />
-                          <span>
-                            {analyzeStage === 'frames_fallback'
-                              ? STRINGS.referenceStyle.analyzingFramesBtn
-                              : STRINGS.referenceStyle.analyzingVideoBtn}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="h-4 w-4" aria-hidden="true" />
-                          <span>{STRINGS.referenceStyle.analyzeBtn}</span>
-                        </>
-                      )}
-                    </button>
+                    {!isBusy ? (
+                      <button
+                        type="button"
+                        disabled={!consentChecked}
+                        onClick={() => void runAnalysis('compress_and_upload')}
+                        className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#7A77F8] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Sparkles className="h-4 w-4" aria-hidden="true" />
+                        <span>{STRINGS.referenceStyle.analyzeBtn}</span>
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
 
-                {errorMsg ? (
+                {/* Real Progress & Cancel Control */}
+                {isBusy ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="mt-3 space-y-2.5 rounded-xl border border-[#6D6AF6]/35 bg-[#15192A] p-3.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 font-medium text-[#F3F4F8]">
+                        <Loader2
+                          className="h-4 w-4 shrink-0 animate-spin text-[#8A87FA]"
+                          aria-hidden="true"
+                        />
+                        <span>{STRINGS.referenceStyle.stageLabels[progress.stage]}</span>
+                      </span>
+                      {typeof progress.percent === 'number' ? (
+                        <span className="font-mono text-xs font-semibold text-[#9E9BFF]">
+                          {progress.percent}%
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {progress.detail ? (
+                      <p className="text-[11px] text-[#A1A7B8]">
+                        ({progress.detail})
+                      </p>
+                    ) : null}
+
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                      {typeof progress.percent === 'number' ? (
+                        <div
+                          className="h-full rounded-full bg-[#6D6AF6] transition-all duration-150"
+                          style={{
+                            width: `${Math.max(4, Math.min(100, progress.percent))}%`,
+                          }}
+                        />
+                      ) : (
+                        <div className="h-full w-2/5 animate-pulse rounded-full bg-[#6D6AF6]" />
+                      )}
+                    </div>
+
+                    {progress.stage !== 'reading' ? (
+                      <button
+                        type="button"
+                        onClick={handleCancelAnalyze}
+                        className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-white/[0.12] bg-[#1C2133] px-4 text-xs font-medium text-[#E2E5EE] transition-colors hover:bg-red-500/15 hover:text-red-200"
+                      >
+                        {STRINGS.referenceStyle.cancelBtn}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {/* Canceled Notice */}
+                {statusNotice && !isBusy ? (
+                  <div className="mt-3 rounded-xl border border-white/[0.1] bg-[#151926] p-3 text-xs text-[#C5CAD8]">
+                    {statusNotice}
+                  </div>
+                ) : null}
+
+                {/* Stage-Tagged Error + Compression Mobile-Data Warning Fallback */}
+                {errorInfo && !isBusy ? (
                   <div
                     role="alert"
-                    className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-200"
+                    className="mt-3 space-y-3 rounded-xl border border-red-500/35 bg-red-500/10 p-3.5 text-xs text-red-100"
                   >
-                    <span className="flex items-start gap-2">
+                    <div className="flex items-start gap-2">
                       <AlertTriangle
                         className="mt-0.5 h-4 w-4 shrink-0 text-red-400"
                         aria-hidden="true"
                       />
-                      <span>{errorMsg}</span>
-                    </span>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="font-semibold text-red-200">
+                          {STRINGS.referenceStyle.failedStagePrefix}{' '}
+                          {STRINGS.referenceStyle.failedStageNames[errorInfo.stage]}
+                        </p>
+                        <p className="leading-relaxed text-red-100/90 break-words">
+                          {errorInfo.message}
+                        </p>
+                      </div>
+                    </div>
+
                     {missingKeyError ? (
                       <button
                         type="button"
@@ -402,9 +746,58 @@ export default function ReferenceStyleModal({
                           handleClose();
                           onOpenSettings();
                         }}
-                        className="min-h-[36px] rounded-lg bg-[#6D6AF6] px-3 text-xs font-semibold text-white"
+                        className="min-h-[44px] rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white"
                       >
                         {STRINGS.home.goToSettingsCta}
+                      </button>
+                    ) : null}
+
+                    {/* Fallback Choice when Compression fails: Warn about mobile data before uploading original */}
+                    {errorInfo.isCompressionFailure &&
+                    selectedVideo &&
+                    consentChecked ? (
+                      <div className="space-y-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-amber-100">
+                        <p className="font-semibold text-amber-200">
+                          {STRINGS.referenceStyle.compressionFailedWarningTitle}
+                        </p>
+                        <p className="leading-relaxed text-amber-100/90">
+                          {STRINGS.referenceStyle.compressionMobileDataWarning} (
+                          {formatVideoSizeMb(selectedVideo.fileSizeBytes)})
+                        </p>
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void runAnalysis('upload_original_after_warning')
+                            }
+                            className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-amber-500/25 px-3 text-xs font-semibold text-amber-100 transition-colors hover:bg-amber-500/35"
+                          >
+                            {STRINGS.referenceStyle.uploadOriginalCta}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void runAnalysis('frames_only')}
+                            className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-white/[0.15] bg-[#141724] px-3 text-xs font-medium text-[#E2E5EE] transition-colors hover:bg-white/[0.08]"
+                          >
+                            {STRINGS.referenceStyle.useFramesInsteadCta}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {/* Optional 20-frame fallback recovery if processing/analyzing failed */}
+                    {!errorInfo.isCompressionFailure &&
+                    !missingKeyError &&
+                    (errorInfo.stage === 'processing' ||
+                      errorInfo.stage === 'analyzing') &&
+                    selectedVideo &&
+                    consentChecked ? (
+                      <button
+                        type="button"
+                        onClick={() => void runAnalysis('frames_only')}
+                        className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-white/[0.15] bg-[#141724] px-3 text-xs font-medium text-[#E2E5EE] transition-colors hover:bg-white/[0.08]"
+                      >
+                        {STRINGS.referenceStyle.tryFramesRecoveryCta}
                       </button>
                     ) : null}
                   </div>
@@ -420,7 +813,22 @@ export default function ReferenceStyleModal({
                         className="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
                         aria-hidden="true"
                       />
-                      <span>{STRINGS.referenceStyle.framesFallbackNotice}</span>
+                      <div className="space-y-1">
+                        <p>{STRINGS.referenceStyle.framesFallbackNotice}</p>
+                        {draftProfile.notes ? (
+                          <p className="text-[11px] text-amber-200/80">
+                            {draftProfile.notes}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : analysisSummaryNote ? (
+                    <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 text-xs leading-relaxed text-emerald-200">
+                      <CheckCircle2
+                        className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400"
+                        aria-hidden="true"
+                      />
+                      <span>{analysisSummaryNote}</span>
                     </div>
                   ) : null}
 
@@ -658,7 +1066,7 @@ export default function ReferenceStyleModal({
                             </span>
                           </button>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex shrink-0 items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => {

@@ -17,6 +17,21 @@ export interface ReferenceStyleColors {
   highlightColor: string;
 }
 
+export type ReferenceAnalysisStage =
+  | 'idle'
+  | 'reading'
+  | 'compressing'
+  | 'uploading'
+  | 'processing'
+  | 'analyzing'
+  | 'frames_fallback';
+
+export interface ReferenceAnalysisProgress {
+  stage: ReferenceAnalysisStage;
+  percent?: number;
+  detail?: string;
+}
+
 export interface ReferenceStyleProfile {
   id: string;
   name: string;
@@ -24,7 +39,7 @@ export interface ReferenceStyleProfile {
   updatedAt: number;
   sourceFileName?: string;
   sourceDurationSec?: number;
-  analysisMethod: 'video_inline' | 'frames_fallback' | 'manual';
+  analysisMethod: 'files_api' | 'video_inline' | 'frames_fallback' | 'manual';
   mappedStyle: VideoStyle;
   colors: ReferenceStyleColors;
   motionEnergy: MotionEnergy;
