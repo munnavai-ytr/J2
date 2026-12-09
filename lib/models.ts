@@ -53,11 +53,11 @@ export interface TtsVoiceOption {
 export const DEFAULT_TTS_VOICE_ID = 'Kore';
 
 export const TTS_VOICES: readonly TtsVoiceOption[] = [
-  { id: 'Kore', label: 'Kore', tone: 'স্পষ্ট ও ভারসাম্যপূর্ণ' },
-  { id: 'Puck', label: 'Puck', tone: 'প্রাণবন্ত ও উজ্জ্বল' },
-  { id: 'Charon', label: 'Charon', tone: 'গভীর ও শান্ত' },
-  { id: 'Zephyr', label: 'Zephyr', tone: 'কোমল ও সাবলীল' },
-  { id: 'Fenrir', label: 'Fenrir', tone: 'জোরালো ও গম্ভীর' },
+  { id: 'Kore', label: 'Kore', tone: 'Clear & balanced' },
+  { id: 'Puck', label: 'Puck', tone: 'Bright & lively' },
+  { id: 'Charon', label: 'Charon', tone: 'Deep & calm' },
+  { id: 'Zephyr', label: 'Zephyr', tone: 'Soft & warm' },
+  { id: 'Fenrir', label: 'Fenrir', tone: 'Bold & firm' },
 ] as const;
 
 export const VOICE_MODELS: readonly ModelConfigItem[] = [

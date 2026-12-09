@@ -1,22 +1,26 @@
 import {
   DEFAULT_TEXT_MODEL_ID,
+  DEFAULT_TTS_VOICE_ID,
   VOICE_MODEL_ID,
 } from './models';
-import { validateScenePlan } from './scene-plan';
+import { normalizeVideoLength, validateScenePlan } from './scene-plan';
 import { STRINGS } from './strings';
 import type {
   AppSettingsRecord,
   AudioClipRecord,
+  ChatMessage,
+  DefaultProjectPreferences,
   JexraBackupBundle,
   ProjectOptions,
   ReferenceStyleProfile,
   SerializedAudioClipBackup,
   StorageUsageSummary,
+  UndoSnapshot,
   VideoProject,
 } from './types';
 
 export const JEXRA_DB_NAME = 'jexra_db';
-export const JEXRA_DB_VERSION = 3;
+export const JEXRA_DB_VERSION = 4;
 
 export const STORE_PROJECTS = 'projects';
 export const STORE_KEYSTORE = 'keystore';
@@ -24,6 +28,9 @@ export const STORE_SECRETS = 'secrets';
 export const STORE_SETTINGS = 'settings';
 export const STORE_AUDIO_CLIPS = 'audio_clips';
 export const STORE_STYLE_PROFILES = 'style_profiles';
+
+const MAX_CHAT_MESSAGES = 200;
+const MAX_UNDO_SNAPSHOTS = 15;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -96,7 +103,7 @@ export function runIdbRequest<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-export function createDefaultProjectOptions(): ProjectOptions {
+export function createDefaultProjectPreferences(): DefaultProjectPreferences {
   return {
     voice: true,
     soundEffects: true,
@@ -104,8 +111,39 @@ export function createDefaultProjectOptions(): ProjectOptions {
     smartText: true,
     aspectRatio: '9:16',
     resolution: '720p',
-    length: '30s',
     style: 'Minimal',
+  };
+}
+
+export function createDefaultProjectOptions(
+  prefs?: Partial<DefaultProjectPreferences>
+): ProjectOptions {
+  const base = createDefaultProjectPreferences();
+  return {
+    voice: typeof prefs?.voice === 'boolean' ? prefs.voice : base.voice,
+    soundEffects:
+      typeof prefs?.soundEffects === 'boolean'
+        ? prefs.soundEffects
+        : base.soundEffects,
+    subtitles:
+      typeof prefs?.subtitles === 'boolean' ? prefs.subtitles : base.subtitles,
+    smartText:
+      typeof prefs?.smartText === 'boolean' ? prefs.smartText : base.smartText,
+    aspectRatio:
+      prefs?.aspectRatio === '9:16' ||
+      prefs?.aspectRatio === '16:9' ||
+      prefs?.aspectRatio === '1:1'
+        ? prefs.aspectRatio
+        : base.aspectRatio,
+    resolution: prefs?.resolution === '1080p' ? '1080p' : base.resolution,
+    length: { mode: 'auto', seconds: 30 },
+    style:
+      prefs?.style === 'Minimal' ||
+      prefs?.style === 'Bold' ||
+      prefs?.style === 'Cinematic' ||
+      prefs?.style === 'Explainer'
+        ? prefs.style
+        : base.style,
     engine: 'Canvas',
   };
 }
@@ -123,12 +161,132 @@ export function deriveProjectTitle(script: string): string {
   return firstLine.length > 48 ? `${firstLine.slice(0, 48).trim()}...` : firstLine;
 }
 
+function sanitizeProjectOptions(rawOpts: unknown): ProjectOptions {
+  const defaults = createDefaultProjectOptions();
+  if (!rawOpts || typeof rawOpts !== 'object' || Array.isArray(rawOpts)) {
+    return defaults;
+  }
+  const obj = rawOpts as Record<string, unknown>;
+  return {
+    voice: typeof obj.voice === 'boolean' ? obj.voice : defaults.voice,
+    soundEffects:
+      typeof obj.soundEffects === 'boolean'
+        ? obj.soundEffects
+        : defaults.soundEffects,
+    subtitles:
+      typeof obj.subtitles === 'boolean' ? obj.subtitles : defaults.subtitles,
+    smartText:
+      typeof obj.smartText === 'boolean' ? obj.smartText : defaults.smartText,
+    aspectRatio:
+      obj.aspectRatio === '9:16' ||
+      obj.aspectRatio === '16:9' ||
+      obj.aspectRatio === '1:1'
+        ? obj.aspectRatio
+        : defaults.aspectRatio,
+    resolution: obj.resolution === '1080p' ? '1080p' : '720p',
+    length: normalizeVideoLength(obj.length),
+    style:
+      obj.style === 'Minimal' ||
+      obj.style === 'Bold' ||
+      obj.style === 'Cinematic' ||
+      obj.style === 'Explainer'
+        ? obj.style
+        : defaults.style,
+    engine: 'Canvas',
+  };
+}
+
+function sanitizeChatHistory(raw: unknown): ChatMessage[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = raw
+    .filter((entry): entry is Record<string, unknown> =>
+      Boolean(entry && typeof entry === 'object' && !Array.isArray(entry))
+    )
+    .map((entry): ChatMessage | null => {
+      const id = typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : null;
+      const role =
+        entry.role === 'user' || entry.role === 'assistant' || entry.role === 'system'
+          ? entry.role
+          : null;
+      const text = typeof entry.text === 'string' ? entry.text : '';
+      if (!id || !role) return null;
+      return {
+        id,
+        role,
+        text,
+        createdAt: Number(entry.createdAt) || Date.now(),
+        aiGenerated: Boolean(entry.aiGenerated),
+        summary: typeof entry.summary === 'string' ? entry.summary : undefined,
+        undoSnapshotId:
+          typeof entry.undoSnapshotId === 'string'
+            ? entry.undoSnapshotId
+            : undefined,
+        clarifyOptions: Array.isArray(entry.clarifyOptions)
+          ? entry.clarifyOptions
+              .filter(
+                (o): o is { label: string; instruction: string } =>
+                  Boolean(o && typeof o === 'object') &&
+                  typeof (o as Record<string, unknown>).label === 'string' &&
+                  typeof (o as Record<string, unknown>).instruction === 'string'
+              )
+              .slice(0, 6)
+          : undefined,
+        droppedWarnings: Array.isArray(entry.droppedWarnings)
+          ? entry.droppedWarnings.filter((s): s is string => typeof s === 'string')
+          : undefined,
+      };
+    })
+    .filter((item): item is ChatMessage => item !== null);
+
+  return cleaned.slice(-MAX_CHAT_MESSAGES);
+}
+
+function sanitizeUndoSnapshots(raw: unknown): UndoSnapshot[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned: UndoSnapshot[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.id !== 'string' || !obj.scenePlan) continue;
+    const validated = validateScenePlan(obj.scenePlan).plan;
+    cleaned.push({
+      id: obj.id,
+      label: typeof obj.label === 'string' ? obj.label : 'Edit',
+      createdAt: Number(obj.createdAt) || Date.now(),
+      scenePlan: validated,
+      planSource: obj.planSource === 'generated' ? 'generated' : 'sample',
+      generatedWithModel:
+        typeof obj.generatedWithModel === 'string'
+          ? obj.generatedWithModel
+          : undefined,
+      options: obj.options ? sanitizeProjectOptions(obj.options) : undefined,
+    });
+  }
+  return cleaned.slice(-MAX_UNDO_SNAPSHOTS);
+}
+
+export function normalizeVideoProject(project: VideoProject): VideoProject {
+  return {
+    ...project,
+    options: sanitizeProjectOptions(project.options),
+    chatHistory: sanitizeChatHistory(project.chatHistory),
+    undoSnapshots: sanitizeUndoSnapshots(project.undoSnapshots),
+    thumbnailDataUrl:
+      typeof project.thumbnailDataUrl === 'string' &&
+      project.thumbnailDataUrl.startsWith('data:image/')
+        ? project.thumbnailDataUrl
+        : undefined,
+  };
+}
+
 export async function listProjects(): Promise<VideoProject[]> {
   const db = await openJexraDb();
   const tx = db.transaction(STORE_PROJECTS, 'readonly');
   const store = tx.objectStore(STORE_PROJECTS);
   const items = await runIdbRequest<VideoProject[]>(store.getAll());
-  return items.sort((a, b) => b.updatedAt - a.updatedAt);
+  return items
+    .map(normalizeVideoProject)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export async function getProject(id: string): Promise<VideoProject | null> {
@@ -136,15 +294,16 @@ export async function getProject(id: string): Promise<VideoProject | null> {
   const tx = db.transaction(STORE_PROJECTS, 'readonly');
   const store = tx.objectStore(STORE_PROJECTS);
   const item = await runIdbRequest<VideoProject | undefined>(store.get(id));
-  return item ?? null;
+  return item ? normalizeVideoProject(item) : null;
 }
 
 export async function saveProject(project: VideoProject): Promise<VideoProject> {
+  const normalized = normalizeVideoProject(project);
   const db = await openJexraDb();
   const tx = db.transaction(STORE_PROJECTS, 'readwrite');
   const store = tx.objectStore(STORE_PROJECTS);
-  await runIdbRequest(store.put(project));
-  return project;
+  await runIdbRequest(store.put(normalized));
+  return normalized;
 }
 
 export async function deleteProject(id: string): Promise<void> {
@@ -153,6 +312,12 @@ export async function deleteProject(id: string): Promise<void> {
   const store = tx.objectStore(STORE_PROJECTS);
   await runIdbRequest(store.delete(id));
   await deleteAudioClipsByProject(id).catch(() => {});
+}
+
+export async function restoreProjectRecord(
+  project: VideoProject
+): Promise<VideoProject> {
+  return saveProject(project);
 }
 
 export async function getAudioClip(id: string): Promise<AudioClipRecord | null> {
@@ -448,7 +613,6 @@ export async function exportProjectsBackupBundle(
       .filter((id): id is string => typeof id === 'string' && id.length > 0)
   );
 
-  // Include own voice clips linked to exported projects + cached TTS clips linked to them (up to 45MB raw audio cap for JSON safety)
   const relevantClips = allClips.filter(
     (clip) =>
       ownVoiceIdSet.has(clip.id) ||
@@ -514,53 +678,7 @@ export async function importProjectsBackupBundle(rawInput: unknown): Promise<{
     if (typeof p.id !== 'string' || !p.id.trim()) continue;
     if (typeof p.script !== 'string') continue;
 
-    const rawOpts =
-      p.options && typeof p.options === 'object'
-        ? (p.options as Record<string, unknown>)
-        : {};
-    const defaults = createDefaultProjectOptions();
-    const lengthVal =
-      rawOpts.length === '15s' ||
-      rawOpts.length === '30s' ||
-      rawOpts.length === '60s' ||
-      rawOpts.length === '180s'
-        ? rawOpts.length
-        : defaults.length;
-    const aspectVal =
-      rawOpts.aspectRatio === '9:16' ||
-      rawOpts.aspectRatio === '16:9' ||
-      rawOpts.aspectRatio === '1:1'
-        ? rawOpts.aspectRatio
-        : defaults.aspectRatio;
-    const styleVal =
-      rawOpts.style === 'Minimal' ||
-      rawOpts.style === 'Bold' ||
-      rawOpts.style === 'Cinematic' ||
-      rawOpts.style === 'Explainer'
-        ? rawOpts.style
-        : defaults.style;
-
-    const options: ProjectOptions = {
-      voice: typeof rawOpts.voice === 'boolean' ? rawOpts.voice : defaults.voice,
-      soundEffects:
-        typeof rawOpts.soundEffects === 'boolean'
-          ? rawOpts.soundEffects
-          : defaults.soundEffects,
-      subtitles:
-        typeof rawOpts.subtitles === 'boolean'
-          ? rawOpts.subtitles
-          : defaults.subtitles,
-      smartText:
-        typeof rawOpts.smartText === 'boolean'
-          ? rawOpts.smartText
-          : defaults.smartText,
-      aspectRatio: aspectVal,
-      resolution: rawOpts.resolution === '1080p' ? '1080p' : '720p',
-      length: lengthVal,
-      style: styleVal,
-      engine: 'Canvas',
-    };
-
+    const options = sanitizeProjectOptions(p.options);
     const refStyle = sanitizeStyleProfileInput(p.referenceStyle) ?? undefined;
     const validatedPlan = p.scenePlan
       ? validateScenePlan(p.scenePlan).plan
@@ -582,6 +700,13 @@ export async function importProjectsBackupBundle(rawInput: unknown): Promise<{
       generatedWithModel:
         typeof p.generatedWithModel === 'string'
           ? p.generatedWithModel.slice(0, 80)
+          : undefined,
+      chatHistory: sanitizeChatHistory(p.chatHistory),
+      undoSnapshots: sanitizeUndoSnapshots(p.undoSnapshots),
+      thumbnailDataUrl:
+        typeof p.thumbnailDataUrl === 'string' &&
+        p.thumbnailDataUrl.startsWith('data:image/')
+          ? p.thumbnailDataUrl
           : undefined,
       referenceStyle: refStyle,
       voiceMode: p.voiceMode === 'own' ? 'own' : 'ai',
@@ -686,8 +811,11 @@ export async function importProjectsBackupBundle(rawInput: unknown): Promise<{
 export function createDefaultAppSettings(): AppSettingsRecord {
   return {
     id: 'preferences',
+    textModelMode: 'auto',
     selectedTextModel: DEFAULT_TEXT_MODEL_ID,
     selectedVoiceModel: VOICE_MODEL_ID,
+    defaultVoiceName: DEFAULT_TTS_VOICE_ID,
+    defaultOptions: createDefaultProjectPreferences(),
     modelAvailability: null,
     lastKeyTestAt: null,
     lastKeyModelCount: null,
@@ -701,7 +829,16 @@ export async function getAppSettings(): Promise<AppSettingsRecord> {
   const stored = await runIdbRequest<AppSettingsRecord | undefined>(
     store.get('preferences')
   );
-  return stored ? { ...createDefaultAppSettings(), ...stored } : createDefaultAppSettings();
+  const defaults = createDefaultAppSettings();
+  if (!stored) return defaults;
+  return {
+    ...defaults,
+    ...stored,
+    defaultOptions: {
+      ...createDefaultProjectPreferences(),
+      ...(stored.defaultOptions ?? {}),
+    },
+  };
 }
 
 export async function saveAppSettings(
@@ -714,19 +851,19 @@ export async function saveAppSettings(
   return settings;
 }
 
-export function formatRelativeTimeBn(timestamp: number): string {
+export function formatRelativeTime(timestamp: number): string {
   const diffMs = Math.max(0, Date.now() - timestamp);
   const minutes = Math.floor(diffMs / 60_000);
   if (minutes < 1) {
     return STRINGS.home.justNow;
   }
   if (minutes < 60) {
-    return `${minutes} ${STRINGS.home.minutesAgoSuffix}`;
+    return `${minutes}${STRINGS.home.minutesAgoSuffix}`;
   }
   const hours = Math.floor(minutes / 60);
   if (hours < 24) {
-    return `${hours} ${STRINGS.home.hoursAgoSuffix}`;
+    return `${hours}${STRINGS.home.hoursAgoSuffix}`;
   }
   const days = Math.floor(hours / 24);
-  return `${days} ${STRINGS.home.daysAgoSuffix}`;
+  return `${days}${STRINGS.home.daysAgoSuffix}`;
 }

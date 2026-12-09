@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Captions,
   CheckCircle2,
   Download,
   Eye,
@@ -10,9 +11,15 @@ import {
   HardDrive,
   KeyRound,
   Loader2,
+  Mic,
+  Palette,
+  Play,
   ShieldAlert,
+  Sparkles,
+  Square,
   Trash2,
   Upload,
+  Volume2,
   WifiOff,
   XCircle,
 } from 'lucide-react';
@@ -24,19 +31,34 @@ import {
 } from '@/lib/crypto';
 import {
   clearCachedTtsAudioClips,
+  createDefaultProjectPreferences,
+  deleteStyleProfile,
   estimateAppStorage,
   exportProjectsBackupBundle,
-  formatRelativeTimeBn,
+  formatRelativeTime,
   importProjectsBackupBundle,
+  listStyleProfiles,
 } from '@/lib/db';
 import { formatBytesCompact } from '@/lib/export-video';
 import { testGeminiApiKey } from '@/lib/gemini-key';
-import { TEXT_MODELS, VOICE_MODELS, type ModelConfigItem } from '@/lib/models';
+import { testGeminiVoice } from '@/lib/gemini-tts';
+import {
+  DEFAULT_TTS_VOICE_ID,
+  TEXT_MODELS,
+  TTS_VOICES,
+  VOICE_MODELS,
+  type ModelConfigItem,
+} from '@/lib/models';
 import { STRINGS } from '@/lib/strings';
 import type {
   AppSettingsRecord,
+  AspectRatio,
+  DefaultProjectPreferences,
   KeyTestStatus,
+  ReferenceStyleProfile,
+  Resolution,
   StorageUsageSummary,
+  VideoStyle,
 } from '@/lib/types';
 import ConfirmDialog from './ConfirmDialog';
 import PWAInstallButton from './PWAInstallButton';
@@ -46,6 +68,15 @@ interface SettingsViewProps {
   onUpdateSettings: (nextSettings: AppSettingsRecord) => Promise<void>;
   onImportedBackup: () => Promise<void>;
 }
+
+const ASPECT_CHOICES: readonly AspectRatio[] = ['9:16', '16:9', '1:1'];
+const RESOLUTION_CHOICES: readonly Resolution[] = ['720p', '1080p'];
+const STYLE_CHOICES: readonly VideoStyle[] = [
+  'Minimal',
+  'Bold',
+  'Cinematic',
+  'Explainer',
+];
 
 export default function SettingsView({
   settings,
@@ -63,6 +94,13 @@ export default function SettingsView({
   } | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
+  const [testingVoiceId, setTestingVoiceId] = useState<string | null>(null);
+  const [voiceTestError, setVoiceTestError] = useState<string | null>(null);
+  const voiceAbortRef = useRef<AbortController | null>(null);
+  const voiceCtxRef = useRef<AudioContext | null>(null);
+  const voiceSourceRef = useRef<AudioBufferSourceNode | null>(null);
+
+  const [savedStyles, setSavedStyles] = useState<ReferenceStyleProfile[]>([]);
   const [storageStats, setStorageStats] = useState<StorageUsageSummary | null>(
     null
   );
@@ -75,6 +113,10 @@ export default function SettingsView({
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const webCryptoSupported = isWebCryptoAvailable();
+  const textModelMode = settings.textModelMode ?? 'auto';
+  const defaultVoiceName = settings.defaultVoiceName ?? DEFAULT_TTS_VOICE_ID;
+  const defaultOptions: DefaultProjectPreferences =
+    settings.defaultOptions ?? createDefaultProjectPreferences();
 
   useEffect(() => {
     let active = true;
@@ -89,8 +131,7 @@ export default function SettingsView({
         }
       })
       .catch(() => {
-        if (!active) return;
-        setHasSavedKey(false);
+        if (active) setHasSavedKey(false);
       })
       .finally(() => {
         if (active) setKeyLoaded(true);
@@ -102,8 +143,23 @@ export default function SettingsView({
       })
       .catch(() => {});
 
+    listStyleProfiles()
+      .then((profiles) => {
+        if (active) setSavedStyles(profiles);
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
+      voiceAbortRef.current?.abort();
+      try {
+        voiceSourceRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      if (voiceCtxRef.current && voiceCtxRef.current.state !== 'closed') {
+        void voiceCtxRef.current.close().catch(() => {});
+      }
     };
   }, []);
 
@@ -196,6 +252,93 @@ export default function SettingsView({
     });
   };
 
+  const handleTestVoiceSample = async (voiceId: string) => {
+    setVoiceTestError(null);
+    if (testingVoiceId) {
+      voiceAbortRef.current?.abort();
+      try {
+        voiceSourceRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setTestingVoiceId(null);
+      return;
+    }
+
+    const key = await loadDecryptedApiKey().catch(() => null);
+    if (!key) {
+      setVoiceTestError(STRINGS.audio.ttsMissingKeyError);
+      return;
+    }
+
+    setTestingVoiceId(voiceId);
+    const controller = new AbortController();
+    voiceAbortRef.current = controller;
+
+    try {
+      const res = await testGeminiVoice({
+        apiKey: key,
+        voiceName: voiceId,
+        preferredModel: settings.selectedVoiceModel,
+        modelAvailability: settings.modelAvailability,
+        signal: controller.signal,
+      });
+
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx) {
+        if (!voiceCtxRef.current || voiceCtxRef.current.state === 'closed') {
+          voiceCtxRef.current = new AudioCtx();
+        }
+        const ctx = voiceCtxRef.current;
+        await ctx.resume().catch(() => {});
+        const decoded = await ctx.decodeAudioData(res.wavBytes.slice(0));
+        const src = ctx.createBufferSource();
+        src.buffer = decoded;
+        src.connect(ctx.destination);
+        voiceSourceRef.current = src;
+        src.onended = () => {
+          if (voiceSourceRef.current === src) {
+            voiceSourceRef.current = null;
+            setTestingVoiceId(null);
+          }
+        };
+        src.start();
+      } else {
+        setTestingVoiceId(null);
+      }
+    } catch (err) {
+      setTestingVoiceId(null);
+      const msg =
+        err instanceof Error ? err.message : STRINGS.generation.errorGeneric;
+      if (!controller.signal.aborted) {
+        setVoiceTestError(msg);
+      }
+    }
+  };
+
+  const handleDeleteSavedStyle = async (styleId: string) => {
+    try {
+      await deleteStyleProfile(styleId);
+      setSavedStyles((prev) => prev.filter((item) => item.id !== styleId));
+      await refreshStorageStats();
+    } catch {
+      // ignore deletion error
+    }
+  };
+
+  const updateDefaultOption = (patch: Partial<DefaultProjectPreferences>) => {
+    void onUpdateSettings({
+      ...settings,
+      defaultOptions: {
+        ...defaultOptions,
+        ...patch,
+      },
+    });
+  };
+
   const handleExportBackup = async () => {
     if (backupBusy) return;
     setBackupBusy(true);
@@ -241,10 +384,12 @@ export default function SettingsView({
       const parsed: unknown = JSON.parse(rawText);
       const result = await importProjectsBackupBundle(parsed);
       await onImportedBackup();
+      const styles = await listStyleProfiles().catch(() => []);
+      setSavedStyles(styles);
       await refreshStorageStats();
       setBackupNotice({
         type: 'success',
-        text: `${STRINGS.settings.backupImportSuccessPrefix} ${result.importedProjects}টি প্রজেক্ট, ${result.importedStyles}টি স্টাইল, ${result.importedAudioClips}টি অডিও।`,
+        text: `${STRINGS.settings.backupImportSuccessPrefix} ${result.importedProjects} projects, ${result.importedStyles} styles.`,
       });
     } catch {
       setBackupNotice({
@@ -280,10 +425,9 @@ export default function SettingsView({
 
   const renderModelRow = (
     model: ModelConfigItem,
-    selectedId: string,
+    isSelected: boolean,
     onSelect: (id: string) => void
   ) => {
-    const isSelected = selectedId === model.id;
     const availabilityKnown = settings.modelAvailability !== null;
     const isAvailable =
       !availabilityKnown || settings.modelAvailability?.[model.id] === true;
@@ -296,34 +440,34 @@ export default function SettingsView({
         disabled={isUnavailable}
         aria-pressed={isSelected}
         onClick={() => onSelect(model.id)}
-        className={`flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 first:rounded-t-2xl last:rounded-b-2xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#6D6AF6] ${
+        className={`flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-150 first:rounded-t-2xl last:rounded-b-2xl focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#FFB454] ${
           isUnavailable
-            ? 'cursor-not-allowed opacity-55'
+            ? 'cursor-not-allowed opacity-50'
             : isSelected
-              ? 'bg-[#6D6AF6]/14'
-              : 'hover:bg-white/[0.03]'
+              ? 'bg-[#FFB454]/12'
+              : 'hover:bg-white/[0.04]'
         }`}
       >
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-[#F3F4F8]">
+            <span className="text-sm font-medium text-[#F2EFE9]">
               {model.name}
             </span>
-            <span className="text-xs text-[#8A87FA]">
+            <span className="rounded-md bg-[#181D26] px-1.5 py-0.5 text-[11px] font-medium text-[#FFB454]">
               {STRINGS.settings.roleBadges[model.role]}
             </span>
           </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[#6F7689]">
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[#8A92A0]">
             <span className="font-mono">{model.id}</span>
             <span aria-hidden="true">·</span>
             {availabilityKnown ? (
               isAvailable ? (
-                <span className="inline-flex items-center gap-1 text-emerald-400">
+                <span className="inline-flex items-center gap-1 text-[#4ADE9A]">
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                   {STRINGS.settings.modelAvailable}
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-red-400">
+                <span className="inline-flex items-center gap-1 text-[#F2616F]">
                   <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   {STRINGS.settings.modelUnavailable}
                 </span>
@@ -338,420 +482,692 @@ export default function SettingsView({
           aria-hidden="true"
           className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors duration-150 ${
             isSelected
-              ? 'border-[#6D6AF6] bg-[#6D6AF6]'
+              ? 'border-[#FFB454] bg-[#FFB454]'
               : 'border-white/25 bg-transparent'
           }`}
         >
-          {isSelected ? <span className="h-2 w-2 rounded-full bg-white" /> : null}
+          {isSelected ? (
+            <span className="h-2 w-2 rounded-full bg-[#1A1206]" />
+          ) : null}
         </span>
       </button>
     );
   };
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 lg:py-8">
-      <div className="mb-6">
-        <h1 className="text-2xl font-semibold tracking-tight text-[#F3F4F8] sm:text-3xl">
-          {STRINGS.settings.heading}
-        </h1>
-        <p className="mt-1.5 text-sm text-[#A1A7B8] sm:text-base">
-          {STRINGS.settings.subheading}
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
-        {/* Left: BYOK API Key & Privacy */}
-        <section
-          aria-labelledby="settings-apikey-heading"
-          className="space-y-5 lg:col-span-6"
-        >
-          <div className="rounded-2xl border border-white/[0.08] bg-[#141721] p-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2
-                  id="settings-apikey-heading"
-                  className="text-base font-semibold text-[#F3F4F8]"
-                >
-                  {STRINGS.settings.apiKeySectionTitle}
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-[#A1A7B8] sm:text-sm">
-                  {STRINGS.settings.apiKeySectionDesc}
-                </p>
-              </div>
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#1B1F2C] text-[#8A87FA]">
-                <KeyRound className="h-5 w-5" aria-hidden="true" />
-              </div>
+    <div className="space-y-5">
+      {/* 1. Gemini API Key */}
+      <section
+        aria-labelledby="settings-apikey-heading"
+        className="jexra-surface rounded-2xl p-4 sm:p-5"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#181D26] text-[#FFB454]">
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
             </div>
-
-            {/* Key status */}
-            <div className="mt-4 flex items-center gap-2 text-xs">
-              {!keyLoaded ? (
-                <span className="text-[#6F7689]">...</span>
-              ) : hasSavedKey ? (
-                <span className="inline-flex items-center gap-1.5 font-medium text-emerald-400">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  {STRINGS.settings.keySavedBadge}
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 text-[#A1A7B8]">
-                  <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  {STRINGS.settings.keyNotSavedBadge}
-                </span>
-              )}
-            </div>
-
-            {/* Password field + show/hide */}
-            <div className="mt-4">
-              <label
-                htmlFor="gemini-api-key-input"
-                className="mb-2 block text-xs font-medium text-[#A1A7B8]"
+            <div>
+              <h2
+                id="settings-apikey-heading"
+                className="text-sm font-semibold text-[#F2EFE9]"
               >
-                {STRINGS.settings.apiKeyLabel}
-              </label>
-              <div className="relative flex items-center">
-                <input
-                  id="gemini-api-key-input"
-                  type={showKey ? 'text' : 'password'}
-                  value={apiKeyInput}
-                  onChange={(event) => {
-                    setApiKeyInput(event.target.value);
-                    if (actionNotice) setActionNotice(null);
-                  }}
-                  placeholder={STRINGS.settings.apiKeyPlaceholder}
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="min-h-[48px] w-full rounded-xl border border-white/[0.08] bg-[#0E1119] pr-12 pl-4 font-mono text-sm text-[#F3F4F8] placeholder:font-sans placeholder:text-[#6F7689] focus:border-[#6D6AF6]/70 focus:outline-none focus:ring-2 focus:ring-[#6D6AF6]/25"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowKey((prev) => !prev)}
-                  aria-label={
-                    showKey ? STRINGS.settings.hideKey : STRINGS.settings.showKey
-                  }
-                  className="absolute right-1 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[#A1A7B8] transition-colors duration-150 hover:text-[#F3F4F8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6]"
-                >
-                  {showKey ? (
-                    <EyeOff className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <Eye className="h-4 w-4" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* Action buttons */}
-            <div className="mt-4 flex flex-wrap gap-2.5">
-              <button
-                type="button"
-                onClick={handleSaveKey}
-                className="min-h-[44px] flex-1 rounded-xl bg-[#6D6AF6] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#7A77F8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap"
-              >
-                {STRINGS.settings.saveKey}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleTestKey}
-                disabled={testStatus.state === 'testing'}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-4 text-sm font-medium text-[#F3F4F8] transition-colors duration-150 hover:bg-[#252B3D] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap"
-              >
-                {testStatus.state === 'testing' ? (
-                  <>
-                    <Loader2
-                      className="h-4 w-4 animate-spin"
-                      aria-hidden="true"
-                    />
-                    <span>{STRINGS.settings.testingKey}</span>
-                  </>
+                {STRINGS.settings.apiKeySectionTitle}
+              </h2>
+              <div className="mt-0.5 flex items-center gap-1.5 text-xs">
+                {!keyLoaded ? (
+                  <span className="text-[#8A92A0]">...</span>
+                ) : hasSavedKey ? (
+                  <span className="inline-flex items-center gap-1 font-medium text-[#4ADE9A]">
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    {STRINGS.settings.keySavedBadge}
+                  </span>
                 ) : (
-                  <span>{STRINGS.settings.testKey}</span>
+                  <span className="inline-flex items-center gap-1 text-[#A7ADB8]">
+                    <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    {STRINGS.settings.keyNotSavedBadge}
+                  </span>
                 )}
-              </button>
-
-              {hasSavedKey || apiKeyInput.trim().length > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setDeleteConfirmOpen(true)}
-                  aria-label={STRINGS.settings.deleteKey}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#1B1F2C] px-3.5 text-sm font-medium text-red-400 transition-colors duration-150 hover:bg-red-500/12 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400 whitespace-nowrap"
-                >
-                  <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  <span>{STRINGS.settings.deleteKey}</span>
-                </button>
-              ) : null}
-            </div>
-
-            {/* Save / Delete action feedback */}
-            {actionNotice ? (
-              <div
-                role="status"
-                className={`mt-4 flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs leading-relaxed ${
-                  actionNotice.type === 'success'
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                    : 'border-red-500/30 bg-red-500/10 text-red-300'
-                }`}
-              >
-                {actionNotice.type === 'success' ? (
-                  <CheckCircle2
-                    className="mt-0.5 h-4 w-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <AlertCircle
-                    className="mt-0.5 h-4 w-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{actionNotice.text}</span>
               </div>
-            ) : null}
+            </div>
+          </div>
+        </div>
 
-            {/* Key Test Status */}
-            {testStatus.state === 'valid' ? (
-              <div
-                role="status"
-                className="mt-4 flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-3 text-xs leading-relaxed text-emerald-300"
-              >
-                <CheckCircle2
-                  className="mt-0.5 h-4 w-4 shrink-0"
+        <div className="relative mt-4 flex items-center">
+          <input
+            id="gemini-api-key-input"
+            type={showKey ? 'text' : 'password'}
+            value={apiKeyInput}
+            onChange={(event) => {
+              setApiKeyInput(event.target.value);
+              if (actionNotice) setActionNotice(null);
+            }}
+            placeholder={STRINGS.settings.apiKeyPlaceholder}
+            aria-label={STRINGS.settings.apiKeySectionTitle}
+            autoComplete="off"
+            spellCheck={false}
+            className="min-h-[46px] w-full rounded-xl border border-white/[0.08] bg-[#0A0C10]/85 pr-12 pl-3.5 font-mono text-sm text-[#F2EFE9] placeholder:font-sans placeholder:text-[#8A92A0] focus:border-[#FFB454]/70 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => setShowKey((prev) => !prev)}
+            aria-label={
+              showKey ? STRINGS.settings.hideKey : STRINGS.settings.showKey
+            }
+            title={
+              showKey ? STRINGS.settings.hideKey : STRINGS.settings.showKey
+            }
+            className="absolute right-1 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[#A7ADB8] transition-colors hover:text-[#F2EFE9]"
+          >
+            {showKey ? (
+              <EyeOff className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Eye className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => void handleSaveKey()}
+            className="jexra-btn-primary min-h-[44px] flex-1 rounded-xl px-4 text-xs font-semibold whitespace-nowrap transition-all active:scale-[0.98]"
+          >
+            {STRINGS.settings.saveKey}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleTestKey()}
+            disabled={testStatus.state === 'testing'}
+            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#181D26] px-4 text-xs font-medium text-[#F2EFE9] whitespace-nowrap transition-colors hover:bg-white/[0.08] disabled:opacity-60"
+          >
+            {testStatus.state === 'testing' ? (
+              <>
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin"
                   aria-hidden="true"
                 />
-                <span className="tabular-nums">
-                  {STRINGS.settings.keyTestSuccessPrefix}{' '}
-                  {testStatus.modelCount}
-                </span>
-              </div>
-            ) : null}
+                <span>{STRINGS.settings.testingKey}</span>
+              </>
+            ) : (
+              <span>{STRINGS.settings.testKey}</span>
+            )}
+          </button>
 
-            {testStatus.state === 'invalid' ||
-            testStatus.state === 'rate_limit' ||
-            testStatus.state === 'offline' ||
-            testStatus.state === 'error' ? (
-              <div
-                role="alert"
-                className="mt-4 flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-3 text-xs leading-relaxed text-red-300"
-              >
-                {testStatus.state === 'offline' ? (
-                  <WifiOff
-                    className="mt-0.5 h-4 w-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <XCircle
-                    className="mt-0.5 h-4 w-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{testStatus.message}</span>
-              </div>
-            ) : null}
+          {hasSavedKey || apiKeyInput.trim().length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setDeleteConfirmOpen(true)}
+              aria-label={STRINGS.settings.deleteKey}
+              title={STRINGS.settings.deleteKey}
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-white/[0.08] bg-[#181D26] text-[#F2616F] transition-colors hover:bg-[#F2616F]/15"
+            >
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+
+        {actionNotice ? (
+          <div
+            role="status"
+            className={`mt-3 flex items-center gap-2 rounded-xl border px-3 py-2.5 text-xs ${
+              actionNotice.type === 'success'
+                ? 'border-[#4ADE9A]/35 bg-[#4ADE9A]/10 text-[#4ADE9A]'
+                : 'border-[#F2616F]/35 bg-[#F2616F]/10 text-[#F2616F]'
+            }`}
+          >
+            {actionNotice.type === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{actionNotice.text}</span>
           </div>
+        ) : null}
 
-          {/* Free Tier Privacy Notice */}
-          <div className="flex items-start gap-3 rounded-2xl border border-white/[0.08] bg-[#141721] p-4">
-            <ShieldAlert
-              className="mt-0.5 h-5 w-5 shrink-0 text-amber-400"
-              aria-hidden="true"
-            />
-            <div>
-              <h3 className="text-sm font-semibold text-[#F3F4F8]">
-                {STRINGS.settings.privacyNoticeTitle}
-              </h3>
-              <p className="mt-1 text-xs leading-relaxed text-[#A1A7B8]">
-                {STRINGS.settings.privacyNoticeBody}
-              </p>
-            </div>
+        {testStatus.state === 'valid' ? (
+          <div
+            role="status"
+            className="mt-3 flex items-center gap-2 rounded-xl border border-[#4ADE9A]/35 bg-[#4ADE9A]/10 px-3 py-2.5 text-xs text-[#4ADE9A]"
+          >
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="tabular-nums">
+              {STRINGS.settings.keyTestSuccessPrefix} {testStatus.modelCount}
+            </span>
           </div>
-        </section>
+        ) : null}
 
-        {/* Right: Model Selection */}
-        <section
-          aria-labelledby="settings-models-heading"
-          className="space-y-5 lg:col-span-6"
-        >
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2
-                id="settings-models-heading"
-                className="text-base font-semibold text-[#F3F4F8]"
-              >
-                {STRINGS.settings.modelsSectionTitle}
-              </h2>
-              {settings.lastKeyTestAt ? (
-                <span className="text-xs text-[#6F7689] tabular-nums">
-                  {STRINGS.settings.lastTestedPrefix}{' '}
-                  {formatRelativeTimeBn(settings.lastKeyTestAt)}
-                </span>
-              ) : null}
-            </div>
-            <p className="mt-1 text-xs leading-relaxed text-[#A1A7B8] sm:text-sm">
-              {STRINGS.settings.modelsSectionDesc}
-            </p>
+        {testStatus.state === 'invalid' ||
+        testStatus.state === 'rate_limit' ||
+        testStatus.state === 'offline' ||
+        testStatus.state === 'error' ? (
+          <div
+            role="alert"
+            className="mt-3 flex items-center gap-2 rounded-xl border border-[#F2616F]/35 bg-[#F2616F]/10 px-3 py-2.5 text-xs text-[#F2616F]"
+          >
+            {testStatus.state === 'offline' ? (
+              <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <XCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{testStatus.message}</span>
           </div>
+        ) : null}
 
-          {/* Text / Script Models */}
-          <div>
-            <h3 className="mb-2.5 text-xs font-semibold tracking-wide text-[#A1A7B8]">
+        <div className="mt-3.5 flex items-center gap-2 border-t border-white/[0.07] pt-3 text-xs text-[#8A92A0]">
+          <ShieldAlert
+            className="h-4 w-4 shrink-0 text-[#FFB454]"
+            aria-hidden="true"
+          />
+          <span>{STRINGS.settings.privacyLine}</span>
+        </div>
+      </section>
+
+      {/* 2. Models */}
+      <section aria-labelledby="settings-models-heading" className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2
+            id="settings-models-heading"
+            className="text-xs font-semibold tracking-wider text-[#A7ADB8] uppercase"
+          >
+            {STRINGS.settings.modelsSectionTitle}
+          </h2>
+          {settings.lastKeyTestAt ? (
+            <span className="text-xs text-[#8A92A0] tabular-nums">
+              {STRINGS.settings.lastTestedPrefix}{' '}
+              {formatRelativeTime(settings.lastKeyTestAt)}
+            </span>
+          ) : null}
+        </div>
+
+        {/* Auto vs Specific Text Model */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-[#A7ADB8]">
               {STRINGS.settings.textModelsHeading}
-            </h3>
-            <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-[#141721]">
-              {TEXT_MODELS.map((model) =>
-                renderModelRow(model, settings.selectedTextModel, (id) =>
-                  onUpdateSettings({
+            </span>
+            <button
+              type="button"
+              aria-pressed={textModelMode === 'auto'}
+              onClick={() =>
+                void onUpdateSettings({
+                  ...settings,
+                  textModelMode: textModelMode === 'auto' ? 'specific' : 'auto',
+                })
+              }
+              className={`min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors ${
+                textModelMode === 'auto'
+                  ? 'jexra-active-glow text-[#F2EFE9]'
+                  : 'border-white/[0.08] bg-[#181D26] text-[#A7ADB8] hover:text-[#F2EFE9]'
+              }`}
+            >
+              {STRINGS.home.modelAuto}
+            </button>
+          </div>
+
+          <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-[#11151B]">
+            {TEXT_MODELS.map((model) =>
+              renderModelRow(
+                model,
+                textModelMode === 'specific' &&
+                  settings.selectedTextModel === model.id,
+                (id) =>
+                  void onUpdateSettings({
                     ...settings,
+                    textModelMode: 'specific',
                     selectedTextModel: id,
                   })
-                )
-              )}
-            </div>
+              )
+            )}
           </div>
+        </div>
 
-          {/* Voice (TTS) Models */}
-          <div>
-            <h3 className="mb-2.5 text-xs font-semibold tracking-wide text-[#A1A7B8]">
-              {STRINGS.settings.voiceModelsHeading}
-            </h3>
-            <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-[#141721]">
-              {VOICE_MODELS.map((model) =>
-                renderModelRow(model, settings.selectedVoiceModel, (id) =>
-                  onUpdateSettings({
+        {/* Voice Models */}
+        <div className="space-y-2">
+          <span className="block text-xs font-medium text-[#A7ADB8]">
+            {STRINGS.settings.voiceModelsHeading}
+          </span>
+          <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-[#11151B]">
+            {VOICE_MODELS.map((model) =>
+              renderModelRow(
+                model,
+                settings.selectedVoiceModel === model.id,
+                (id) =>
+                  void onUpdateSettings({
                     ...settings,
                     selectedVoiceModel: id,
                   })
-                )
-              )}
-            </div>
+              )
+            )}
           </div>
+        </div>
+      </section>
 
-          {/* Backup & Storage */}
-          <div className="rounded-2xl border border-white/[0.08] bg-[#141721] p-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold text-[#F3F4F8]">
-                  {STRINGS.settings.backupSectionTitle}
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-[#A1A7B8]">
-                  {STRINGS.settings.backupSectionDesc}
-                </p>
-              </div>
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#1B1F2C] text-[#8A87FA]">
-                <HardDrive className="h-5 w-5" aria-hidden="true" />
-              </div>
-            </div>
+      {/* 3. Default Options */}
+      <section aria-labelledby="settings-defaults-heading" className="space-y-3">
+        <h2
+          id="settings-defaults-heading"
+          className="text-xs font-semibold tracking-wider text-[#A7ADB8] uppercase"
+        >
+          {STRINGS.settings.defaultsHeading}
+        </h2>
 
-            {storageStats ? (
-              <div className="mt-4 grid grid-cols-2 gap-2.5 text-xs tabular-nums">
-                <div className="rounded-xl border border-white/[0.07] bg-[#0E1119] px-3 py-2.5">
-                  <p className="text-[11px] text-[#6F7689]">
-                    {STRINGS.settings.storageUsedLabel}
-                  </p>
-                  <p className="mt-0.5 font-semibold text-[#F3F4F8]">
-                    {storageStats.usageBytes !== null
-                      ? formatBytesCompact(storageStats.usageBytes)
-                      : '—'}
-                    {storageStats.quotaBytes !== null
-                      ? ` / ${formatBytesCompact(storageStats.quotaBytes)}`
-                      : ''}
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-white/[0.07] bg-[#0E1119] px-3 py-2.5">
-                  <p className="text-[11px] text-[#6F7689]">
-                    {STRINGS.settings.storageProjectsCountLabel}
-                  </p>
-                  <p className="mt-0.5 font-semibold text-[#F3F4F8]">
-                    {storageStats.projectCount}
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-white/[0.07] bg-[#0E1119] px-3 py-2.5">
-                  <p className="text-[11px] text-[#6F7689]">
-                    {STRINGS.settings.storageAudioCacheLabel}
-                  </p>
-                  <p className="mt-0.5 font-semibold text-[#F3F4F8]">
-                    {storageStats.ttsClipCount} ·{' '}
-                    {formatBytesCompact(storageStats.ttsBytes)}
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-white/[0.07] bg-[#0E1119] px-3 py-2.5">
-                  <p className="text-[11px] text-[#6F7689]">
-                    {STRINGS.settings.storageOwnVoiceLabel}
-                  </p>
-                  <p className="mt-0.5 font-semibold text-[#F3F4F8]">
-                    {storageStats.ownClipCount} ·{' '}
-                    {formatBytesCompact(storageStats.ownBytes)}
-                  </p>
-                </div>
-              </div>
-            ) : null}
-
-            <input
-              ref={importInputRef}
-              type="file"
-              accept=".json,application/json"
-              onChange={(e) => void handleImportBackupFile(e)}
-              className="hidden"
-            />
-
-            <div className="mt-4 flex flex-wrap gap-2.5">
+        <div className="jexra-surface space-y-4 rounded-2xl p-4">
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                {
+                  key: 'voice',
+                  label: STRINGS.options.voice,
+                  Icon: Mic,
+                  checked: defaultOptions.voice,
+                },
+                {
+                  key: 'soundEffects',
+                  label: STRINGS.options.soundEffects,
+                  Icon: Volume2,
+                  checked: defaultOptions.soundEffects,
+                },
+                {
+                  key: 'subtitles',
+                  label: STRINGS.options.subtitles,
+                  Icon: Captions,
+                  checked: defaultOptions.subtitles,
+                },
+                {
+                  key: 'smartText',
+                  label: STRINGS.options.smartText,
+                  Icon: Sparkles,
+                  checked: defaultOptions.smartText,
+                },
+              ] as const
+            ).map(({ key, label, Icon, checked }) => (
               <button
+                key={key}
                 type="button"
-                disabled={backupBusy}
-                onClick={() => void handleExportBackup()}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#7A77F8] disabled:opacity-50 whitespace-nowrap"
-              >
-                <Download className="h-4 w-4" aria-hidden="true" />
-                <span>{STRINGS.settings.exportBackupBtn}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={backupBusy}
-                onClick={() => importInputRef.current?.click()}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-4 text-xs font-medium text-[#F3F4F8] transition-colors duration-150 hover:bg-[#252B3D] disabled:opacity-50 whitespace-nowrap"
-              >
-                <Upload className="h-4 w-4 text-[#8A87FA]" aria-hidden="true" />
-                <span>{STRINGS.settings.importBackupBtn}</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              disabled={backupBusy || (storageStats?.ttsClipCount ?? 0) === 0}
-              onClick={() => setClearCacheConfirmOpen(true)}
-              className="mt-2.5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-[#10131C] px-4 text-xs font-medium text-[#A1A7B8] transition-colors duration-150 hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{STRINGS.settings.clearAudioCacheBtn}</span>
-            </button>
-
-            {backupNotice ? (
-              <div
-                role="status"
-                className={`mt-3 flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
-                  backupNotice.type === 'success'
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                    : 'border-red-500/30 bg-red-500/10 text-red-300'
+                role="switch"
+                aria-checked={checked}
+                onClick={() => updateDefaultOption({ [key]: !checked })}
+                className={`flex min-h-[48px] items-center justify-between gap-2 rounded-xl border px-3 text-left transition-all ${
+                  checked
+                    ? 'jexra-active-glow text-[#F2EFE9]'
+                    : 'border-white/[0.07] bg-[#181D26] text-[#A7ADB8]'
                 }`}
               >
-                <span>{backupNotice.text}</span>
-              </div>
-            ) : null}
+                <span className="flex items-center gap-2 text-xs font-medium">
+                  <Icon
+                    className={`h-3.5 w-3.5 ${
+                      checked ? 'text-[#FFB454]' : 'text-[#8A92A0]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{label}</span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    checked ? 'bg-[#FFB454]' : 'bg-white/20'
+                  }`}
+                />
+              </button>
+            ))}
           </div>
 
-          {/* PWA Install Card */}
-          <PWAInstallButton />
-        </section>
-      </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <span className="mb-1.5 block text-xs font-medium text-[#A7ADB8]">
+                {STRINGS.options.aspectRatioHeading}
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {ASPECT_CHOICES.map((ratio) => {
+                  const active = defaultOptions.aspectRatio === ratio;
+                  return (
+                    <button
+                      key={ratio}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updateDefaultOption({ aspectRatio: ratio })}
+                      className={`min-h-[44px] rounded-xl border text-xs font-medium tabular-nums transition-all ${
+                        active
+                          ? 'jexra-active-glow text-[#F2EFE9]'
+                          : 'border-white/[0.07] bg-[#181D26] text-[#A7ADB8]'
+                      }`}
+                    >
+                      {ratio}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <span className="mb-1.5 block text-xs font-medium text-[#A7ADB8]">
+                {STRINGS.options.resolutionHeading}
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {RESOLUTION_CHOICES.map((res) => {
+                  const active = defaultOptions.resolution === res;
+                  return (
+                    <button
+                      key={res}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updateDefaultOption({ resolution: res })}
+                      className={`min-h-[44px] rounded-xl border text-xs font-medium tabular-nums transition-all ${
+                        active
+                          ? 'jexra-active-glow text-[#F2EFE9]'
+                          : 'border-white/[0.07] bg-[#181D26] text-[#A7ADB8]'
+                      }`}
+                    >
+                      {res}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <span className="mb-1.5 block text-xs font-medium text-[#A7ADB8]">
+              {STRINGS.options.styleHeading}
+            </span>
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              {STYLE_CHOICES.map((style) => {
+                const active = defaultOptions.style === style;
+                return (
+                  <button
+                    key={style}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => updateDefaultOption({ style })}
+                    className={`min-h-[44px] rounded-xl border px-2.5 text-xs font-medium transition-all ${
+                      active
+                        ? 'jexra-active-glow text-[#F2EFE9]'
+                        : 'border-white/[0.07] bg-[#181D26] text-[#A7ADB8]'
+                    }`}
+                  >
+                    {style}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 4. Default Voice + Live Sample Test */}
+      <section aria-labelledby="settings-voice-heading" className="space-y-3">
+        <h2
+          id="settings-voice-heading"
+          className="text-xs font-semibold tracking-wider text-[#A7ADB8] uppercase"
+        >
+          {STRINGS.settings.defaultVoiceHeading}
+        </h2>
+
+        <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-[#11151B]">
+          {TTS_VOICES.map((voice) => {
+            const selected = defaultVoiceName === voice.id;
+            const playing = testingVoiceId === voice.id;
+
+            return (
+              <div
+                key={voice.id}
+                className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl ${
+                  selected ? 'bg-[#FFB454]/10' : ''
+                }`}
+              >
+                <button
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() =>
+                    void onUpdateSettings({
+                      ...settings,
+                      defaultVoiceName: voice.id,
+                    })
+                  }
+                  className="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 text-left"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                      selected
+                        ? 'border-[#FFB454] bg-[#FFB454]'
+                        : 'border-white/25'
+                    }`}
+                  >
+                    {selected ? (
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#1A1206]" />
+                    ) : null}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-[#F2EFE9]">
+                      {voice.label}
+                    </p>
+                    <p className="text-xs text-[#8A92A0]">{voice.tone}</p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleTestVoiceSample(voice.id)}
+                  aria-label={`${STRINGS.audio.testVoiceBtn} ${voice.label}`}
+                  title={`${STRINGS.audio.testVoiceBtn} ${voice.label}`}
+                  className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#181D26] px-3 text-xs font-medium text-[#F2EFE9] transition-colors hover:border-[#FFB454]/45"
+                >
+                  {playing ? (
+                    <Square
+                      className="h-3.5 w-3.5 text-[#FFB454]"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Play
+                      className="h-3.5 w-3.5 text-[#FFB454]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {playing
+                      ? STRINGS.audio.ownVoiceRecordStop
+                      : STRINGS.audio.testVoiceBtn}
+                  </span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {voiceTestError ? (
+          <p role="alert" className="text-xs text-[#F2616F]">
+            {voiceTestError}
+          </p>
+        ) : null}
+      </section>
+
+      {/* 5. Saved Reference Styles */}
+      <section aria-labelledby="settings-styles-heading" className="space-y-3">
+        <h2
+          id="settings-styles-heading"
+          className="text-xs font-semibold tracking-wider text-[#A7ADB8] uppercase"
+        >
+          {STRINGS.settings.savedStylesHeading}
+        </h2>
+
+        {savedStyles.length === 0 ? (
+          <div className="jexra-surface flex items-center gap-3 rounded-2xl px-4 py-4 text-xs text-[#8A92A0]">
+            <Palette className="h-4 w-4 text-[#FFB454]" aria-hidden="true" />
+            <span>{STRINGS.settings.noSavedStyles}</span>
+          </div>
+        ) : (
+          <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-[#11151B]">
+            {savedStyles.map((style) => (
+              <div
+                key={style.id}
+                className="flex items-center justify-between gap-3 px-4 py-2.5"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex -space-x-1">
+                    {[
+                      style.colors.bgPrimary,
+                      style.colors.bgSecondary,
+                      style.colors.accent,
+                    ].map((hex, i) => (
+                      <span
+                        key={i}
+                        className="h-4 w-4 rounded-full border border-white/25"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-[#F2EFE9]">
+                      {style.name}
+                    </p>
+                    <p className="text-xs text-[#8A92A0]">
+                      {style.mappedStyle}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteSavedStyle(style.id)}
+                  aria-label={STRINGS.referenceStyle.deleteSavedBtn}
+                  title={STRINGS.referenceStyle.deleteSavedBtn}
+                  className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-[#A7ADB8] transition-colors hover:bg-[#F2616F]/15 hover:text-[#F2616F]"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 6. Storage & Backup */}
+      <section
+        aria-labelledby="settings-backup-heading"
+        className="jexra-surface rounded-2xl p-4 sm:p-5"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <h2
+            id="settings-backup-heading"
+            className="text-sm font-semibold text-[#F2EFE9]"
+          >
+            {STRINGS.settings.backupSectionTitle}
+          </h2>
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#181D26] text-[#FFB454]">
+            <HardDrive className="h-4 w-4" aria-hidden="true" />
+          </div>
+        </div>
+
+        {storageStats ? (
+          <div className="mt-3.5 grid grid-cols-2 gap-2 text-xs tabular-nums">
+            <div className="rounded-xl border border-white/[0.07] bg-[#0A0C10]/80 px-3 py-2">
+              <p className="text-[11px] text-[#8A92A0]">
+                {STRINGS.settings.storageUsedLabel}
+              </p>
+              <p className="mt-0.5 font-semibold text-[#F2EFE9]">
+                {storageStats.usageBytes !== null
+                  ? formatBytesCompact(storageStats.usageBytes)
+                  : '—'}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-white/[0.07] bg-[#0A0C10]/80 px-3 py-2">
+              <p className="text-[11px] text-[#8A92A0]">
+                {STRINGS.settings.storageProjectsCountLabel}
+              </p>
+              <p className="mt-0.5 font-semibold text-[#F2EFE9]">
+                {storageStats.projectCount}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-white/[0.07] bg-[#0A0C10]/80 px-3 py-2">
+              <p className="text-[11px] text-[#8A92A0]">
+                {STRINGS.settings.storageAudioCacheLabel}
+              </p>
+              <p className="mt-0.5 font-semibold text-[#F2EFE9]">
+                {storageStats.ttsClipCount} ·{' '}
+                {formatBytesCompact(storageStats.ttsBytes)}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-white/[0.07] bg-[#0A0C10]/80 px-3 py-2">
+              <p className="text-[11px] text-[#8A92A0]">
+                {STRINGS.settings.storageOwnVoiceLabel}
+              </p>
+              <p className="mt-0.5 font-semibold text-[#F2EFE9]">
+                {storageStats.ownClipCount} ·{' '}
+                {formatBytesCompact(storageStats.ownBytes)}
+              </p>
+            </div>
+          </div>
+        ) : null}
+
+        <input
+          ref={importInputRef}
+          type="file"
+          accept=".json,application/json"
+          onChange={(e) => void handleImportBackupFile(e)}
+          className="hidden"
+        />
+
+        <div className="mt-3.5 flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={backupBusy}
+            onClick={() => void handleExportBackup()}
+            className="jexra-btn-primary inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            <span>{STRINGS.settings.exportBackupBtn}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={backupBusy}
+            onClick={() => importInputRef.current?.click()}
+            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#181D26] px-4 text-xs font-medium text-[#F2EFE9] whitespace-nowrap hover:bg-white/[0.08] disabled:opacity-50"
+          >
+            <Upload className="h-4 w-4 text-[#FFB454]" aria-hidden="true" />
+            <span>{STRINGS.settings.importBackupBtn}</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          disabled={backupBusy || (storageStats?.ttsClipCount ?? 0) === 0}
+          onClick={() => setClearCacheConfirmOpen(true)}
+          className="mt-2 inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#0A0C10]/70 px-4 text-xs font-medium text-[#A7ADB8] transition-colors hover:bg-[#F2616F]/12 hover:text-[#F2616F] disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{STRINGS.settings.clearAudioCacheBtn}</span>
+        </button>
+
+        {backupNotice ? (
+          <div
+            role="status"
+            className={`mt-3 rounded-xl border px-3 py-2 text-xs ${
+              backupNotice.type === 'success'
+                ? 'border-[#4ADE9A]/35 bg-[#4ADE9A]/10 text-[#4ADE9A]'
+                : 'border-[#F2616F]/35 bg-[#F2616F]/10 text-[#F2616F]'
+            }`}
+          >
+            {backupNotice.text}
+          </div>
+        ) : null}
+      </section>
+
+      {/* 7. PWA Install */}
+      <PWAInstallButton />
 
       <ConfirmDialog
         open={deleteConfirmOpen}
         title={STRINGS.settings.keyDeleteDialogTitle}
         body={STRINGS.settings.keyDeleteDialogBody}
-        confirmLabel={STRINGS.home.confirmDelete}
-        cancelLabel={STRINGS.home.cancel}
-        onConfirm={handleConfirmDeleteKey}
+        confirmLabel={STRINGS.history.delete}
+        cancelLabel={STRINGS.history.cancel}
+        onConfirm={() => void handleConfirmDeleteKey()}
         onCancel={() => setDeleteConfirmOpen(false)}
       />
 
@@ -759,8 +1175,8 @@ export default function SettingsView({
         open={clearCacheConfirmOpen}
         title={STRINGS.settings.clearAudioCacheConfirmTitle}
         body={STRINGS.settings.clearAudioCacheConfirmBody}
-        confirmLabel={STRINGS.home.confirmDelete}
-        cancelLabel={STRINGS.home.cancel}
+        confirmLabel={STRINGS.history.delete}
+        cancelLabel={STRINGS.history.cancel}
         onConfirm={() => void handleConfirmClearAudioCache()}
         onCancel={() => setClearCacheConfirmOpen(false)}
       />

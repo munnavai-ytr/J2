@@ -47,6 +47,11 @@ interface ExportModalProps {
   sfxEnabled: boolean;
   capabilities: ExportCapabilities | null;
   onCapabilitiesResolved: (caps: ExportCapabilities) => void;
+  onExportCompleted?: (info: {
+    blobUrl: string;
+    fileName: string;
+    byteLength: number;
+  }) => void;
   onClose: () => void;
 }
 
@@ -66,6 +71,7 @@ export default function ExportModal({
   sfxEnabled,
   capabilities,
   onCapabilitiesResolved,
+  onExportCompleted,
   onClose,
 }: ExportModalProps) {
   const [selectedRes, setSelectedRes] = useState<Resolution>('720p');
@@ -205,6 +211,14 @@ export default function ExportModal({
       const blobUrl = URL.createObjectURL(result.blob);
       activeBlobUrlRef.current = blobUrl;
 
+      if (onExportCompleted) {
+        onExportCompleted({
+          blobUrl: URL.createObjectURL(result.blob),
+          fileName: result.fileName,
+          byteLength: result.blob.size,
+        });
+      }
+
       setExportState({
         status: 'done',
         format: result.format,
@@ -291,7 +305,7 @@ export default function ExportModal({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={handleClose}
-            className="fixed inset-0 bg-black/75 backdrop-blur-xs"
+            className="fixed inset-0 bg-black/75"
           />
 
           <motion.div
@@ -299,16 +313,16 @@ export default function ExportModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            className="relative z-10 max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/[0.1] bg-[#141721] p-6 shadow-2xl"
+            className="jexra-glass-sheet relative z-10 max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/[0.1] p-6 shadow-2xl"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1B1F2C] text-[#8A87FA]">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#11151B] text-[#FFB454]">
                   <Film className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <h2
                   id="export-modal-title"
-                  className="text-base font-semibold text-[#F3F4F8]"
+                  className="text-base font-semibold text-[#F2EFE9]"
                 >
                   {STRINGS.export.modalTitle}
                 </h2>
@@ -319,7 +333,8 @@ export default function ExportModal({
                   type="button"
                   onClick={handleClose}
                   aria-label={STRINGS.export.closeModal}
-                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#A1A7B8] transition-colors duration-150 hover:bg-white/[0.06] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6]"
+                  title={STRINGS.export.closeModal}
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#A7ADB8] transition-colors duration-150 hover:bg-white/[0.06] hover:text-[#F2EFE9] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFB454]"
                 >
                   <X className="h-5 w-5" aria-hidden="true" />
                 </button>
@@ -328,24 +343,24 @@ export default function ExportModal({
 
             <div className="mt-5 space-y-4">
               {!capabilities || !capabilities.checked ? (
-                <div className="flex items-center gap-3 rounded-xl border border-white/[0.08] bg-[#10131C] p-4 text-sm text-[#A1A7B8]">
+                <div className="flex items-center gap-3 rounded-xl border border-white/[0.08] bg-[#11151B] p-4 text-sm text-[#A7ADB8]">
                   <Loader2
-                    className="h-4 w-4 animate-spin text-[#8A87FA]"
+                    className="h-4 w-4 animate-spin text-[#FFB454]"
                     aria-hidden="true"
                   />
                   <span>{STRINGS.export.checkingSupport}</span>
                 </div>
               ) : !canAnyExport ? (
-                <div className="flex items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs leading-relaxed text-red-200">
+                <div className="flex items-start gap-3 rounded-xl border border-[#F2616F]/30 bg-[#F2616F]/10 p-4 text-xs leading-relaxed text-[#F2EFE9]">
                   <AlertTriangle
-                    className="mt-0.5 h-4 w-4 shrink-0 text-red-400"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-[#F2616F]"
                     aria-hidden="true"
                   />
                   <div>
-                    <p className="font-semibold text-red-200">
+                    <p className="font-semibold text-[#F2616F]">
                       {STRINGS.export.unsupportedTitle}
                     </p>
-                    <p className="mt-1 text-red-200/85">
+                    <p className="mt-1 text-[#A7ADB8]">
                       {STRINGS.export.unsupportedBody}
                     </p>
                   </div>
@@ -353,9 +368,9 @@ export default function ExportModal({
               ) : (
                 <>
                   {/* Format, OPFS & Storage Readiness */}
-                  <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#10131C] p-3.5 text-xs text-[#A1A7B8]">
+                  <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#11151B] p-3.5 text-xs text-[#A7ADB8]">
                     <div className="flex items-center justify-between gap-2">
-                      <p className="font-medium text-[#E2E5EE]">
+                      <p className="font-medium text-[#F2EFE9]">
                         {willExportMp4
                           ? audioRequested
                             ? STRINGS.export.formatMp4AudioLabel
@@ -364,16 +379,16 @@ export default function ExportModal({
                             ? STRINGS.export.formatWebmOpusLabel
                             : STRINGS.export.formatWebmFallbackLabel}
                       </p>
-                      <span className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] text-[#E2E5EE]">
+                      <span className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] text-[#F2EFE9]">
                         {audioRequested ? (
-                          <Volume2 className="h-3.5 w-3.5 text-[#8A87FA]" aria-hidden="true" />
+                          <Volume2 className="h-3.5 w-3.5 text-[#FFB454]" aria-hidden="true" />
                         ) : (
-                          <VolumeX className="h-3.5 w-3.5 text-[#6F7689]" aria-hidden="true" />
+                          <VolumeX className="h-3.5 w-3.5 text-[#8A92A0]" aria-hidden="true" />
                         )}
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8A87FA]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#FFB454]">
                       <span className="inline-flex items-center gap-1.5">
                         <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
                         {capabilities.opfsSupported
@@ -381,7 +396,7 @@ export default function ExportModal({
                           : STRINGS.export.opfsFallbackBadge}
                       </span>
                       {capabilities.estimatedAvailableBytes !== null ? (
-                        <span className="text-[#6F7689] tabular-nums">
+                        <span className="text-[#8A92A0] tabular-nums">
                           {STRINGS.export.storageAvailablePrefix}{' '}
                           {formatBytesCompact(capabilities.estimatedAvailableBytes)}
                         </span>
@@ -401,14 +416,14 @@ export default function ExportModal({
                   exportState.status !== 'done' ? (
                     <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-200">
                       <AlertTriangle
-                        className="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
+                        className="mt-0.5 h-4 w-4 shrink-0 text-[#FFB454]"
                         aria-hidden="true"
                       />
                       <div>
-                        <p className="font-semibold text-amber-100">
+                        <p className="font-semibold text-[#F2EFE9]">
                           {STRINGS.export.lowEndWarningTitle}
                         </p>
-                        <p className="mt-0.5 text-amber-200/85">
+                        <p className="mt-0.5 text-[#A7ADB8]">
                           {STRINGS.export.lowEndWarningBody}
                         </p>
                       </div>
@@ -417,9 +432,9 @@ export default function ExportModal({
 
                   {/* Low Storage Warning */}
                   {storageLow && exportState.status === 'idle' ? (
-                    <div className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">
+                    <div className="flex items-start gap-2.5 rounded-xl border border-[#F2616F]/30 bg-[#F2616F]/10 p-3 text-xs text-[#F2EFE9]">
                       <AlertTriangle
-                        className="mt-0.5 h-4 w-4 shrink-0 text-red-400"
+                        className="mt-0.5 h-4 w-4 shrink-0 text-[#F2616F]"
                         aria-hidden="true"
                       />
                       <span>{STRINGS.export.storageLowWarning}</span>
@@ -430,7 +445,7 @@ export default function ExportModal({
                   {exportState.status !== 'exporting' &&
                   exportState.status !== 'needs_silent_confirm' ? (
                     <div>
-                      <p className="mb-2 text-xs font-medium text-[#A1A7B8]">
+                      <p className="mb-2 text-xs font-medium text-[#A7ADB8]">
                         {STRINGS.export.resolutionLabel}
                       </p>
                       <div className="grid grid-cols-2 gap-2">
@@ -438,10 +453,10 @@ export default function ExportModal({
                           type="button"
                           onClick={() => setSelectedRes('720p')}
                           aria-pressed={selectedRes === '720p'}
-                          className={`min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] ${
+                          className={`min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFB454] ${
                             selectedRes === '720p'
-                              ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
-                              : 'border-white/[0.08] bg-[#1B1F2C] text-[#A1A7B8] hover:text-white'
+                              ? 'jexra-active-glow text-[#F2EFE9]'
+                              : 'border-white/[0.08] bg-[#11151B] text-[#A7ADB8] hover:text-[#F2EFE9]'
                           }`}
                         >
                           {STRINGS.export.res720Label}
@@ -452,16 +467,16 @@ export default function ExportModal({
                             type="button"
                             onClick={() => setSelectedRes('1080p')}
                             aria-pressed={selectedRes === '1080p'}
-                            className={`min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] ${
+                            className={`min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFB454] ${
                               selectedRes === '1080p'
-                                ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
-                                : 'border-white/[0.08] bg-[#1B1F2C] text-[#A1A7B8] hover:text-white'
+                                ? 'jexra-active-glow text-[#F2EFE9]'
+                                : 'border-white/[0.08] bg-[#11151B] text-[#A7ADB8] hover:text-[#F2EFE9]'
                             }`}
                           >
                             {STRINGS.export.res1080Label}
                           </button>
                         ) : (
-                          <div className="flex min-h-[44px] items-center justify-center rounded-xl border border-white/[0.05] bg-[#12151E] px-2.5 text-center text-[11px] text-[#6F7689]">
+                          <div className="flex min-h-[44px] items-center justify-center rounded-xl border border-white/[0.05] bg-[#11151B] px-2.5 text-center text-[11px] text-[#8A92A0]">
                             {STRINGS.export.res1080Unsupported}
                           </div>
                         )}
@@ -474,21 +489,21 @@ export default function ExportModal({
                     <div
                       role="alertdialog"
                       aria-label={STRINGS.export.silentConfirmTitle}
-                      className="space-y-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-xs leading-relaxed text-amber-100"
+                      className="space-y-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-xs leading-relaxed text-[#F2EFE9]"
                     >
                       <div className="flex items-start gap-2.5">
                         <AlertTriangle
-                          className="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
+                          className="mt-0.5 h-4 w-4 shrink-0 text-[#FFB454]"
                           aria-hidden="true"
                         />
                         <div>
-                          <p className="font-semibold text-amber-100">
+                          <p className="font-semibold text-[#F2EFE9]">
                             {STRINGS.export.silentConfirmTitle}
                           </p>
-                          <p className="mt-1 text-amber-200/90">
+                          <p className="mt-1 text-[#A7ADB8]">
                             {exportState.audioErrorMessage}
                           </p>
-                          <p className="mt-1.5 text-amber-200/75">
+                          <p className="mt-1.5 text-[#A7ADB8]">
                             {STRINGS.export.silentConfirmBody}
                           </p>
                         </div>
@@ -498,14 +513,14 @@ export default function ExportModal({
                         <button
                           type="button"
                           onClick={() => handleStartExport(true)}
-                          className="min-h-[44px] w-full rounded-xl bg-amber-500/25 px-4 text-xs font-semibold text-amber-100 transition-colors hover:bg-amber-500/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+                          className="min-h-[44px] w-full rounded-xl bg-amber-500/25 px-4 text-xs font-semibold text-[#F2EFE9] transition-colors hover:bg-amber-500/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFB454]"
                         >
                           {STRINGS.export.silentConfirmProceed}
                         </button>
                         <button
                           type="button"
                           onClick={handleClose}
-                          className="min-h-[44px] w-full rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-4 text-xs font-medium text-[#E2E5EE] transition-colors hover:bg-[#232838]"
+                          className="min-h-[44px] w-full rounded-xl border border-white/[0.1] bg-[#11151B] px-4 text-xs font-medium text-[#F2EFE9] transition-colors hover:bg-white/[0.06]"
                         >
                           {STRINGS.export.silentConfirmCancel}
                         </button>
@@ -515,31 +530,31 @@ export default function ExportModal({
 
                   {/* Active Exporting Progress */}
                   {exportState.status === 'exporting' ? (
-                    <div className="space-y-3 rounded-xl border border-[#6D6AF6]/35 bg-[#10131C] p-4">
+                    <div className="space-y-3 rounded-xl border border-[#FFB454]/35 bg-[#11151B] p-4">
                       <div className="flex items-center justify-between text-sm">
-                        <span className="font-medium text-[#F3F4F8]">
+                        <span className="font-medium text-[#F2EFE9]">
                           {STRINGS.export.exportingTitle}
                         </span>
-                        <span className="font-mono text-sm font-semibold text-[#8A87FA] tabular-nums">
+                        <span className="font-mono text-sm font-semibold text-[#FFB454] tabular-nums">
                           {exportState.progress}%
                         </span>
                       </div>
 
                       <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
                         <div
-                          className="h-full rounded-full bg-[#6D6AF6] transition-[width] duration-150"
+                          className="h-full rounded-full bg-gradient-to-r from-[#FFB454] to-[#FF7A59] transition-[width] duration-150"
                           style={{ width: `${exportState.progress}%` }}
                         />
                       </div>
 
-                      <p className="text-xs leading-relaxed text-amber-300/90">
+                      <p className="text-xs leading-relaxed text-[#FFB454]/90">
                         {STRINGS.export.keepTabOpenNote}
                       </p>
 
                       <button
                         type="button"
                         onClick={handleCancelExport}
-                        className="min-h-[44px] w-full rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-4 text-sm font-medium text-[#F3F4F8] transition-colors duration-150 hover:bg-red-500/15 hover:text-red-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400"
+                        className="min-h-[44px] w-full rounded-xl border border-white/[0.1] bg-[#181D26] px-4 text-sm font-medium text-[#F2EFE9] transition-colors duration-150 hover:bg-[#F2616F]/15 hover:text-[#F2616F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2616F]"
                       >
                         {STRINGS.export.cancelExport}
                       </button>
@@ -550,7 +565,7 @@ export default function ExportModal({
                   {exportState.status === 'canceled' ? (
                     <p
                       role="status"
-                      className="rounded-xl border border-white/[0.08] bg-[#10131C] px-3.5 py-3 text-xs text-[#A1A7B8]"
+                      className="rounded-xl border border-white/[0.08] bg-[#11151B] px-3.5 py-3 text-xs text-[#A7ADB8]"
                     >
                       {STRINGS.export.canceledNotice}
                     </p>
@@ -560,7 +575,7 @@ export default function ExportModal({
                   {exportState.status === 'error' ? (
                     <div
                       role="alert"
-                      className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-3 text-xs leading-relaxed text-red-300"
+                      className="flex items-start gap-2.5 rounded-xl border border-[#F2616F]/30 bg-[#F2616F]/10 px-3.5 py-3 text-xs leading-relaxed text-[#F2616F]"
                     >
                       <AlertTriangle
                         className="mt-0.5 h-4 w-4 shrink-0"
@@ -573,8 +588,8 @@ export default function ExportModal({
                   {/* Done: Download only when non-empty file created */}
                   {exportState.status === 'done' &&
                   exportState.byteLength > 0 ? (
-                    <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
-                      <div className="flex items-center justify-between gap-2 text-xs text-emerald-300">
+                    <div className="space-y-3 rounded-xl border border-[#4ADE9A]/30 bg-[#4ADE9A]/10 p-4">
+                      <div className="flex items-center justify-between gap-2 text-xs text-[#4ADE9A]">
                         <span className="inline-flex items-center gap-1.5 font-semibold">
                           <CheckCircle2
                             className="h-4 w-4 shrink-0"
@@ -588,7 +603,7 @@ export default function ExportModal({
                           {formatBytesCompact(exportState.byteLength)}
                         </span>
                       </div>
-                      <p className="text-[11px] text-emerald-200/85">
+                      <p className="text-[11px] text-[#F2EFE9]/80">
                         {exportState.hasAudio
                           ? STRINGS.export.exportedWithAudioNote
                           : STRINGS.export.exportedSilentNote}
@@ -597,7 +612,7 @@ export default function ExportModal({
                       <a
                         href={exportState.blobUrl}
                         download={exportState.fileName}
-                        className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#7A77F8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6]"
+                        className="jexra-btn-primary flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFB454]"
                       >
                         <Download className="h-4 w-4" aria-hidden="true" />
                         <span>{STRINGS.export.downloadCta}</span>
@@ -611,7 +626,7 @@ export default function ExportModal({
                     <button
                       type="button"
                       onClick={() => handleStartExport(false)}
-                      className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#7A77F8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6]"
+                      className="jexra-btn-primary flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFB454]"
                     >
                       <Film className="h-4 w-4" aria-hidden="true" />
                       <span>

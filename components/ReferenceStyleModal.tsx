@@ -421,18 +421,18 @@ export default function ReferenceStyleModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            className="relative z-10 flex max-h-[90dvh] w-full max-w-xl flex-col rounded-2xl border border-white/[0.1] bg-[#141721] shadow-2xl"
+            className="jexra-glass-sheet relative z-10 flex max-h-[90dvh] w-full max-w-xl flex-col rounded-2xl border border-white/[0.12] shadow-2xl"
           >
             {/* Header */}
-            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-4">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] px-5 py-4">
               <div className="flex min-w-0 items-center gap-2.5">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#1B1F2C] text-[#8A87FA]">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#181D26] text-[#FFB454]">
                   <Palette className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
                   <h2
                     id="reference-style-modal-title"
-                    className="truncate text-base font-semibold text-[#F3F4F8]"
+                    className="truncate text-base font-semibold text-[#F2EFE9]"
                   >
                     {STRINGS.referenceStyle.modalTitle}
                   </h2>
@@ -443,7 +443,8 @@ export default function ReferenceStyleModal({
                 type="button"
                 onClick={handleClose}
                 aria-label={STRINGS.export.closeModal}
-                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-[#A1A7B8] transition-colors hover:bg-white/[0.06] hover:text-white"
+                title={STRINGS.export.closeModal}
+                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-[#A7ADB8] transition-colors hover:bg-white/[0.06] hover:text-[#F2EFE9]"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -451,12 +452,9 @@ export default function ReferenceStyleModal({
 
             {/* Scrollable Body */}
             <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
-              <p className="text-xs leading-relaxed text-[#A1A7B8]">
-                {STRINGS.referenceStyle.modalSubtitle}
-              </p>
 
               {/* Upload Section */}
-              <div className="rounded-2xl border border-white/[0.08] bg-[#10131C] p-4">
+              <div className="rounded-2xl border border-white/[0.07] bg-[#11151B] p-4">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -468,45 +466,45 @@ export default function ReferenceStyleModal({
                   type="button"
                   disabled={isBusy}
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex min-h-[52px] w-full items-center justify-between gap-3 rounded-xl border border-dashed border-[#6D6AF6]/45 bg-[#141724] px-4 py-3 text-left transition-colors hover:border-[#6D6AF6] hover:bg-[#191D2E] disabled:opacity-50"
+                  className="flex min-h-[52px] w-full items-center justify-between gap-3 rounded-xl border border-dashed border-[#FFB454]/45 bg-[#181D26] px-4 py-3 text-left transition-colors hover:border-[#FFB454] hover:bg-[#1F2530] disabled:opacity-50"
                 >
                   <span className="flex min-w-0 items-center gap-3">
                     <Upload
-                      className="h-4 w-4 shrink-0 text-[#8A87FA]"
+                      className="h-4 w-4 shrink-0 text-[#FFB454]"
                       aria-hidden="true"
                     />
-                    <span className="truncate text-xs font-medium text-[#F3F4F8] sm:text-sm">
+                    <span className="truncate text-xs font-medium text-[#F2EFE9] sm:text-sm">
                       {fileMeta ? fileMeta.fileName : STRINGS.referenceStyle.uploadLabel}
                     </span>
                   </span>
                 </button>
 
-                <p className="mt-2 text-[11px] text-[#6F7689]">
+                <p className="mt-2 text-[11px] text-[#8A92A0]">
                   {STRINGS.referenceStyle.limitsRule}
                 </p>
 
                 {/* File Size & Length Info Card (shown for accepted OR rejected files) */}
                 {fileMeta ? (
-                  <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.08] bg-[#141724] px-3.5 py-2.5 text-xs">
+                  <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.07] bg-[#181D26] px-3.5 py-2.5 text-xs">
                     <Film
-                      className="h-4 w-4 shrink-0 text-[#8A87FA]"
+                      className="h-4 w-4 shrink-0 text-[#FFB454]"
                       aria-hidden="true"
                     />
-                    <span className="text-[#A1A7B8]">
+                    <span className="text-[#A7ADB8]">
                       {STRINGS.referenceStyle.fileInfoSizeLabel}{' '}
-                      <strong className="text-[#F3F4F8]">
+                      <strong className="font-mono text-[#F2EFE9]">
                         {formatVideoSizeMb(fileMeta.fileSizeBytes)}
                       </strong>
                     </span>
-                    <span className="text-[#6F7689]" aria-hidden="true">
+                    <span className="text-[#8A92A0]" aria-hidden="true">
                       •
                     </span>
-                    <span className="text-[#A1A7B8]">
+                    <span className="text-[#A7ADB8]">
                       {STRINGS.referenceStyle.fileInfoDurationLabel}{' '}
-                      <strong className="text-[#F3F4F8]">
+                      <strong className="font-mono text-[#F2EFE9]">
                         {fileMeta.durationSec !== null
                           ? formatVideoDurationClock(fileMeta.durationSec)
-                          : 'অজানা'}
+                          : 'Unknown'}
                       </strong>
                     </span>
                   </div>
@@ -514,27 +512,24 @@ export default function ReferenceStyleModal({
 
                 {/* Section Picker when video > 3 minutes (+2s tolerance) */}
                 {selectedVideo && selectedVideo.needsSectionPick ? (
-                  <div className="mt-4 space-y-3 rounded-xl border border-[#6D6AF6]/35 bg-[#161A2B] p-3.5 text-xs">
+                  <div className="mt-4 space-y-3 rounded-xl border border-[#FFB454]/30 bg-[#181D26] p-3.5 text-xs">
                     <div className="flex items-start gap-2.5">
                       <Scissors
-                        className="mt-0.5 h-4 w-4 shrink-0 text-[#8A87FA]"
+                        className="mt-0.5 h-4 w-4 shrink-0 text-[#FFB454]"
                         aria-hidden="true"
                       />
                       <div>
-                        <p className="font-semibold text-[#F3F4F8]">
+                        <p className="font-semibold text-[#F2EFE9]">
                           {STRINGS.referenceStyle.sectionPickerTitle}
-                        </p>
-                        <p className="mt-1 leading-relaxed text-[#A1A7B8]">
-                          {STRINGS.referenceStyle.sectionPickerBody}
                         </p>
                       </div>
                     </div>
 
                     <div className="space-y-2.5 pt-1">
                       <div>
-                        <div className="mb-1 flex items-center justify-between text-[11px] text-[#C5CAD8]">
+                        <div className="mb-1 flex items-center justify-between text-[11px] text-[#A7ADB8]">
                           <span>{STRINGS.referenceStyle.sectionStartLabel}</span>
-                          <span className="font-mono font-semibold text-white">
+                          <span className="font-mono font-semibold text-[#F2EFE9]">
                             {formatVideoDurationClock(trimStartSec)}
                           </span>
                         </div>
@@ -558,14 +553,14 @@ export default function ReferenceStyleModal({
                               );
                             }
                           }}
-                          className="h-8 w-full cursor-pointer accent-[#6D6AF6]"
+                          className="h-8 w-full cursor-pointer accent-[#FFB454]"
                         />
                       </div>
 
                       <div>
-                        <div className="mb-1 flex items-center justify-between text-[11px] text-[#C5CAD8]">
+                        <div className="mb-1 flex items-center justify-between text-[11px] text-[#A7ADB8]">
                           <span>{STRINGS.referenceStyle.sectionLengthLabel}</span>
-                          <span className="font-mono font-semibold text-white">
+                          <span className="font-mono font-semibold text-[#F2EFE9]">
                             {formatVideoDurationClock(clampedTrimLength)}
                           </span>
                         </div>
@@ -578,13 +573,13 @@ export default function ReferenceStyleModal({
                               type="button"
                               disabled={isBusy}
                               onClick={() => setTrimLengthSec(sec)}
-                              className={`min-h-[36px] rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
+                              className={`min-h-[44px] rounded-lg px-3 text-xs font-medium transition-colors ${
                                 clampedTrimLength === sec
-                                  ? 'bg-[#6D6AF6] text-white'
-                                  : 'bg-[#10131C] text-[#C5CAD8] hover:bg-white/[0.08]'
+                                  ? 'jexra-btn-primary'
+                                  : 'bg-[#11151B] text-[#A7ADB8] hover:bg-white/[0.08] hover:text-[#F2EFE9]'
                               }`}
                             >
-                              {sec >= 60 ? `${sec / 60} মি.` : `${sec} সে.`}
+                              {sec >= 60 ? `${sec / 60}m` : `${sec}s`}
                             </button>
                           ))}
                         </div>
@@ -596,13 +591,13 @@ export default function ReferenceStyleModal({
                           disabled={isBusy}
                           value={clampedTrimLength}
                           onChange={(e) => setTrimLengthSec(Number(e.target.value))}
-                          className="h-8 w-full cursor-pointer accent-[#6D6AF6]"
+                          className="h-8 w-full cursor-pointer accent-[#FFB454]"
                         />
                       </div>
 
-                      <div className="flex items-center justify-between rounded-lg bg-[#10131C] px-3 py-2 text-[11px] text-[#D2D6E2]">
+                      <div className="flex items-center justify-between rounded-lg bg-[#11151B] px-3 py-2 text-[11px] text-[#A7ADB8]">
                         <span>{STRINGS.referenceStyle.sectionSelectedRangeLabel}</span>
-                        <span className="font-mono font-semibold text-[#9E9BFF]">
+                        <span className="font-mono font-semibold text-[#FFB454]">
                           {formatVideoDurationClock(trimStartSec)} –{' '}
                           {formatVideoDurationClock(clampedTrimEnd)} (
                           {formatVideoDurationClock(clampedTrimLength)})
@@ -630,13 +625,13 @@ export default function ReferenceStyleModal({
                       </div>
                     </div>
 
-                    <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-lg bg-black/20 px-3 py-2 text-[#F3F4F8]">
+                    <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-lg bg-black/25 px-3 py-2 text-[#F2EFE9]">
                       <input
                         type="checkbox"
                         checked={consentChecked}
                         disabled={isBusy}
                         onChange={(e) => setConsentChecked(e.target.checked)}
-                        className="h-4 w-4 accent-[#6D6AF6]"
+                        className="h-4 w-4 accent-[#FFB454]"
                       />
                       <span className="text-xs leading-snug">
                         {STRINGS.referenceStyle.privacyConsentLabel}
@@ -648,7 +643,7 @@ export default function ReferenceStyleModal({
                         type="button"
                         disabled={!consentChecked}
                         onClick={() => void runAnalysis('compress_and_upload')}
-                        className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#7A77F8] disabled:cursor-not-allowed disabled:opacity-50"
+                        className="jexra-btn-primary flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Sparkles className="h-4 w-4" aria-hidden="true" />
                         <span>{STRINGS.referenceStyle.analyzeBtn}</span>
@@ -662,25 +657,25 @@ export default function ReferenceStyleModal({
                   <div
                     role="status"
                     aria-live="polite"
-                    className="mt-3 space-y-2.5 rounded-xl border border-[#6D6AF6]/35 bg-[#15192A] p-3.5 text-xs"
+                    className="mt-3 space-y-2.5 rounded-xl border border-[#FFB454]/30 bg-[#181D26] p-3.5 text-xs"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-2 font-medium text-[#F3F4F8]">
+                      <span className="flex items-center gap-2 font-medium text-[#F2EFE9]">
                         <Loader2
-                          className="h-4 w-4 shrink-0 animate-spin text-[#8A87FA]"
+                          className="h-4 w-4 shrink-0 animate-spin text-[#FFB454]"
                           aria-hidden="true"
                         />
                         <span>{STRINGS.referenceStyle.stageLabels[progress.stage]}</span>
                       </span>
                       {typeof progress.percent === 'number' ? (
-                        <span className="font-mono text-xs font-semibold text-[#9E9BFF]">
+                        <span className="font-mono text-xs font-semibold text-[#FFB454]">
                           {progress.percent}%
                         </span>
                       ) : null}
                     </div>
 
                     {progress.detail ? (
-                      <p className="text-[11px] text-[#A1A7B8]">
+                      <p className="text-[11px] text-[#A7ADB8]">
                         ({progress.detail})
                       </p>
                     ) : null}
@@ -688,13 +683,13 @@ export default function ReferenceStyleModal({
                     <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
                       {typeof progress.percent === 'number' ? (
                         <div
-                          className="h-full rounded-full bg-[#6D6AF6] transition-all duration-150"
+                          className="h-full rounded-full bg-gradient-to-r from-[#FFB454] to-[#FF7A59] transition-all duration-150"
                           style={{
                             width: `${Math.max(4, Math.min(100, progress.percent))}%`,
                           }}
                         />
                       ) : (
-                        <div className="h-full w-2/5 animate-pulse rounded-full bg-[#6D6AF6]" />
+                        <div className="jexra-shimmer relative h-full w-full rounded-full bg-[#1F2530]" />
                       )}
                     </div>
 
@@ -702,7 +697,7 @@ export default function ReferenceStyleModal({
                       <button
                         type="button"
                         onClick={handleCancelAnalyze}
-                        className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-white/[0.12] bg-[#1C2133] px-4 text-xs font-medium text-[#E2E5EE] transition-colors hover:bg-red-500/15 hover:text-red-200"
+                        className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-white/[0.12] bg-[#11151B] px-4 text-xs font-medium text-[#F2EFE9] transition-colors hover:bg-[#F2616F]/15 hover:text-[#F2616F]"
                       >
                         {STRINGS.referenceStyle.cancelBtn}
                       </button>
@@ -712,7 +707,7 @@ export default function ReferenceStyleModal({
 
                 {/* Canceled Notice */}
                 {statusNotice && !isBusy ? (
-                  <div className="mt-3 rounded-xl border border-white/[0.1] bg-[#151926] p-3 text-xs text-[#C5CAD8]">
+                  <div className="mt-3 rounded-xl border border-white/[0.1] bg-[#181D26] p-3 text-xs text-[#A7ADB8]">
                     {statusNotice}
                   </div>
                 ) : null}
@@ -721,19 +716,18 @@ export default function ReferenceStyleModal({
                 {errorInfo && !isBusy ? (
                   <div
                     role="alert"
-                    className="mt-3 space-y-3 rounded-xl border border-red-500/35 bg-red-500/10 p-3.5 text-xs text-red-100"
+                    className="mt-3 space-y-3 rounded-xl border border-[#F2616F]/35 bg-[#F2616F]/10 p-3.5 text-xs text-[#F2EFE9]"
                   >
                     <div className="flex items-start gap-2">
                       <AlertTriangle
-                        className="mt-0.5 h-4 w-4 shrink-0 text-red-400"
+                        className="mt-0.5 h-4 w-4 shrink-0 text-[#F2616F]"
                         aria-hidden="true"
                       />
                       <div className="min-w-0 flex-1 space-y-1">
-                        <p className="font-semibold text-red-200">
-                          {STRINGS.referenceStyle.failedStagePrefix}{' '}
-                          {STRINGS.referenceStyle.failedStageNames[errorInfo.stage]}
+                        <p className="font-semibold text-[#F2616F]">
+                          Stage: {STRINGS.referenceStyle.failedStageNames[errorInfo.stage]}
                         </p>
-                        <p className="leading-relaxed text-red-100/90 break-words">
+                        <p className="break-words leading-relaxed text-[#F2EFE9]/90">
                           {errorInfo.message}
                         </p>
                       </div>
@@ -746,9 +740,9 @@ export default function ReferenceStyleModal({
                           handleClose();
                           onOpenSettings();
                         }}
-                        className="min-h-[44px] rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white"
+                        className="jexra-btn-primary min-h-[44px] rounded-xl px-4 text-xs font-semibold"
                       >
-                        {STRINGS.home.goToSettingsCta}
+                        {STRINGS.nav.settings}
                       </button>
                     ) : null}
 
@@ -777,7 +771,7 @@ export default function ReferenceStyleModal({
                           <button
                             type="button"
                             onClick={() => void runAnalysis('frames_only')}
-                            className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-white/[0.15] bg-[#141724] px-3 text-xs font-medium text-[#E2E5EE] transition-colors hover:bg-white/[0.08]"
+                            className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-white/[0.15] bg-[#181D26] px-3 text-xs font-medium text-[#F2EFE9] transition-colors hover:bg-white/[0.08]"
                           >
                             {STRINGS.referenceStyle.useFramesInsteadCta}
                           </button>
@@ -795,7 +789,7 @@ export default function ReferenceStyleModal({
                       <button
                         type="button"
                         onClick={() => void runAnalysis('frames_only')}
-                        className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-white/[0.15] bg-[#141724] px-3 text-xs font-medium text-[#E2E5EE] transition-colors hover:bg-white/[0.08]"
+                        className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-white/[0.15] bg-[#181D26] px-3 text-xs font-medium text-[#F2EFE9] transition-colors hover:bg-white/[0.08]"
                       >
                         {STRINGS.referenceStyle.tryFramesRecoveryCta}
                       </button>
@@ -806,7 +800,7 @@ export default function ReferenceStyleModal({
 
               {/* Active / Extracted Style Profile Breakdown & Editor */}
               {draftProfile ? (
-                <div className="space-y-4 rounded-2xl border border-[#6D6AF6]/35 bg-[#10131C] p-4">
+                <div className="space-y-4 rounded-2xl border border-[#FFB454]/30 bg-[#11151B] p-4">
                   {draftProfile.analysisMethod === 'frames_fallback' ? (
                     <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-200">
                       <AlertTriangle
@@ -868,13 +862,13 @@ export default function ReferenceStyleModal({
 
                   {/* Editable Style Controls */}
                   <div className="space-y-3 border-t border-white/[0.07] pt-3">
-                    <p className="text-xs font-semibold text-[#F3F4F8]">
+                    <p className="text-xs font-semibold text-[#F2EFE9]">
                       {STRINGS.referenceStyle.editorHeading}
                     </p>
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
-                        <label className="mb-1 block text-[11px] text-[#A1A7B8]">
+                        <label className="mb-1 block text-[11px] text-[#A7ADB8]">
                           {STRINGS.referenceStyle.styleNameLabel}
                         </label>
                         <input
@@ -886,12 +880,12 @@ export default function ReferenceStyleModal({
                               name: e.target.value,
                             })
                           }
-                          className="min-h-[44px] w-full rounded-xl border border-white/[0.08] bg-[#141721] px-3 text-xs text-[#F3F4F8] focus:border-[#6D6AF6]/70 focus:outline-none"
+                          className="min-h-[44px] w-full rounded-xl border border-white/[0.08] bg-[#181D26] px-3 text-xs text-[#F2EFE9] focus:border-[#FFB454]/70 focus:outline-none"
                         />
                       </div>
 
                       <div>
-                        <label className="mb-1 block text-[11px] text-[#A1A7B8]">
+                        <label className="mb-1 block text-[11px] text-[#A7ADB8]">
                           {STRINGS.referenceStyle.mappedStyleLabel}
                         </label>
                         <select
@@ -902,7 +896,7 @@ export default function ReferenceStyleModal({
                               mappedStyle: e.target.value as VideoStyle,
                             })
                           }
-                          className="min-h-[44px] w-full rounded-xl border border-white/[0.08] bg-[#141721] px-3 text-xs text-[#F3F4F8] focus:border-[#6D6AF6]/70 focus:outline-none"
+                          className="min-h-[44px] w-full rounded-xl border border-white/[0.08] bg-[#181D26] px-3 text-xs text-[#F2EFE9] focus:border-[#FFB454]/70 focus:outline-none"
                         >
                           {STYLE_CHOICES.map((st) => (
                             <option key={st} value={st}>
@@ -913,7 +907,7 @@ export default function ReferenceStyleModal({
                       </div>
 
                       <div>
-                        <label className="mb-1 block text-[11px] text-[#A1A7B8]">
+                        <label className="mb-1 block text-[11px] text-[#A7ADB8]">
                           {STRINGS.referenceStyle.motionEnergyLabel}
                         </label>
                         <select
@@ -924,7 +918,7 @@ export default function ReferenceStyleModal({
                               motionEnergy: e.target.value as MotionEnergy,
                             })
                           }
-                          className="min-h-[44px] w-full rounded-xl border border-white/[0.08] bg-[#141721] px-3 text-xs text-[#F3F4F8] focus:border-[#6D6AF6]/70 focus:outline-none"
+                          className="min-h-[44px] w-full rounded-xl border border-white/[0.08] bg-[#181D26] px-3 text-xs text-[#F2EFE9] focus:border-[#FFB454]/70 focus:outline-none"
                         >
                           {ENERGY_CHOICES.map((en) => (
                             <option key={en} value={en}>
@@ -935,7 +929,7 @@ export default function ReferenceStyleModal({
                       </div>
 
                       <div>
-                        <label className="mb-1 block text-[11px] text-[#A1A7B8]">
+                        <label className="mb-1 block text-[11px] text-[#A7ADB8]">
                           {STRINGS.referenceStyle.subtitleLookLabel}
                         </label>
                         <select
@@ -947,7 +941,7 @@ export default function ReferenceStyleModal({
                                 .value as SubtitleLookPreset,
                             })
                           }
-                          className="min-h-[44px] w-full rounded-xl border border-white/[0.08] bg-[#141721] px-3 text-xs text-[#F3F4F8] focus:border-[#6D6AF6]/70 focus:outline-none"
+                          className="min-h-[44px] w-full rounded-xl border border-white/[0.08] bg-[#181D26] px-3 text-xs text-[#F2EFE9] focus:border-[#FFB454]/70 focus:outline-none"
                         >
                           {SUBTITLE_LOOK_CHOICES.map((look) => (
                             <option key={look} value={look}>
@@ -960,7 +954,7 @@ export default function ReferenceStyleModal({
 
                     {/* 5 Editable Color Pickers */}
                     <div>
-                      <p className="mb-2 text-[11px] text-[#A1A7B8]">
+                      <p className="mb-2 text-[11px] text-[#A7ADB8]">
                         {STRINGS.referenceStyle.colorsHeading}
                       </p>
                       <div className="grid grid-cols-5 gap-2">
@@ -975,7 +969,7 @@ export default function ReferenceStyleModal({
                         ).map(([key, label]) => (
                           <label
                             key={key}
-                            className="flex flex-col items-center gap-1 rounded-xl border border-white/[0.08] bg-[#141721] p-2 text-center"
+                            className="flex flex-col items-center gap-1 rounded-xl border border-white/[0.08] bg-[#181D26] p-2 text-center"
                           >
                             <input
                               type="color"
@@ -991,7 +985,7 @@ export default function ReferenceStyleModal({
                               }
                               className="h-8 w-full cursor-pointer rounded border-0 bg-transparent p-0"
                             />
-                            <span className="truncate text-[10px] text-[#A1A7B8]">
+                            <span className="truncate text-[10px] text-[#A7ADB8]">
                               {label}
                             </span>
                           </label>
@@ -1003,7 +997,7 @@ export default function ReferenceStyleModal({
                       <button
                         type="button"
                         onClick={() => void handleSaveAndApply()}
-                        className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white hover:bg-[#7A77F8]"
+                        className="jexra-btn-primary flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-semibold"
                       >
                         <Check className="h-4 w-4" aria-hidden="true" />
                         <span>{STRINGS.referenceStyle.saveAndApplyBtn}</span>
@@ -1013,7 +1007,7 @@ export default function ReferenceStyleModal({
                         <button
                           type="button"
                           onClick={() => void handleRemoveActive()}
-                          className="min-h-[44px] rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-3.5 text-xs font-medium text-[#E2E5EE] hover:bg-red-500/12 hover:text-red-300"
+                          className="min-h-[44px] rounded-xl border border-white/[0.1] bg-[#181D26] px-3.5 text-xs font-medium text-[#F2EFE9] hover:bg-[#F2616F]/12 hover:text-[#F2616F]"
                         >
                           {STRINGS.referenceStyle.removeActiveBtn}
                         </button>
@@ -1026,10 +1020,10 @@ export default function ReferenceStyleModal({
               {/* Saved Reference Styles List */}
               {savedStyles.length > 0 ? (
                 <div className="space-y-2.5">
-                  <p className="text-xs font-semibold text-[#A1A7B8]">
+                  <p className="text-xs font-semibold text-[#A7ADB8]">
                     {STRINGS.referenceStyle.savedStylesHeading}
                   </p>
-                  <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-[#10131C]">
+                  <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.07] bg-[#11151B]">
                     {savedStyles.map((item) => {
                       const isActive = activeStyle?.id === item.id;
                       return (
@@ -1056,10 +1050,10 @@ export default function ReferenceStyleModal({
                               ))}
                             </span>
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate text-xs font-medium text-[#F3F4F8]">
+                              <span className="block truncate text-xs font-medium text-[#F2EFE9]">
                                 {item.name}
                               </span>
-                              <span className="block text-[11px] text-[#6F7689]">
+                              <span className="block text-[11px] text-[#8A92A0]">
                                 {item.mappedStyle} ·{' '}
                                 {STRINGS.referenceStyle.motionEnergyOptions[item.motionEnergy]}
                               </span>
@@ -1073,21 +1067,22 @@ export default function ReferenceStyleModal({
                                 void onApplyStyle(item);
                                 onClose();
                               }}
-                              className={`min-h-[38px] rounded-lg px-2.5 text-xs font-medium ${
+                              className={`min-h-[44px] rounded-lg px-3 text-xs font-medium ${
                                 isActive
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-[#1B1F2C] text-[#E2E5EE] hover:bg-[#6D6AF6] hover:text-white'
+                                  ? 'bg-[#4ADE9A]/15 text-[#4ADE9A]'
+                                  : 'bg-[#181D26] text-[#F2EFE9] hover:bg-[#FFB454] hover:text-[#1A1206]'
                               }`}
                             >
                               {isActive
-                                ? STRINGS.studio.savedBadge
+                                ? 'Saved'
                                 : STRINGS.referenceStyle.applySavedBtn}
                             </button>
                             <button
                               type="button"
                               aria-label={`${STRINGS.referenceStyle.deleteSavedBtn}: ${item.name}`}
+                              title={STRINGS.referenceStyle.deleteSavedBtn}
                               onClick={() => void handleDeleteSaved(item.id)}
-                              className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-[#6F7689] hover:bg-red-500/15 hover:text-red-400"
+                              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[#8A92A0] hover:bg-[#F2616F]/15 hover:text-[#F2616F]"
                             >
                               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>

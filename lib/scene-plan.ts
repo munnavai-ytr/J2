@@ -9,11 +9,17 @@ import type {
   SceneTemplate,
   SceneTexts,
   SceneTransition,
+  ScriptFitAssessment,
   VideoLength,
+  VideoLengthConfig,
   VideoStyle,
 } from './types';
 
 export const SCENE_PLAN_FPS = 30 as const;
+export const MIN_VIDEO_SECONDS = 15;
+export const MAX_VIDEO_SECONDS = 180;
+export const DEFAULT_CUSTOM_SECONDS = 30;
+export const AUTO_WORDS_PER_SECOND = 2.3;
 
 const VALID_ASPECTS = new Set<AspectRatio>(['9:16', '16:9', '1:1']);
 const VALID_STYLES = new Set<VideoStyle>([
@@ -44,12 +50,61 @@ function isSafeColor(value: unknown): value is string {
   return typeof value === 'string' && HEX_OR_RGB_COLOR_REGEX.test(value.trim());
 }
 
+export function clampVideoSeconds(seconds: number): number {
+  if (!Number.isFinite(seconds)) return DEFAULT_CUSTOM_SECONDS;
+  return Math.round(
+    Math.min(MAX_VIDEO_SECONDS, Math.max(MIN_VIDEO_SECONDS, seconds))
+  );
+}
+
+export function estimateAutoVideoSeconds(script: string): number {
+  const trimmed = script.trim();
+  if (!trimmed) return DEFAULT_CUSTOM_SECONDS;
+  const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
+  const raw = Math.ceil(wordCount / AUTO_WORDS_PER_SECOND) + 4;
+  return clampVideoSeconds(raw);
+}
+
+export function normalizeVideoLength(raw: unknown): VideoLengthConfig {
+  if (raw === '15s') return { mode: 'custom', seconds: 15 };
+  if (raw === '30s') return { mode: 'custom', seconds: 30 };
+  if (raw === '60s') return { mode: 'custom', seconds: 60 };
+  if (raw === '180s') return { mode: 'custom', seconds: 180 };
+
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const candidate = raw as Record<string, unknown>;
+    const mode = candidate.mode === 'custom' ? 'custom' : 'auto';
+    const seconds = clampVideoSeconds(Number(candidate.seconds));
+    return { mode, seconds };
+  }
+
+  return { mode: 'auto', seconds: DEFAULT_CUSTOM_SECONDS };
+}
+
+export function parseVideoLengthSeconds(
+  length: VideoLength,
+  script?: string
+): number {
+  const normalized = normalizeVideoLength(length);
+  if (normalized.mode === 'auto' && typeof script === 'string' && script.trim()) {
+    return estimateAutoVideoSeconds(script);
+  }
+  return clampVideoSeconds(normalized.seconds);
+}
+
+export function formatLengthBadge(
+  length: VideoLength,
+  script?: string
+): string {
+  const normalized = normalizeVideoLength(length);
+  const secs = parseVideoLengthSeconds(normalized, script);
+  return normalized.mode === 'auto' ? `Auto · ${secs}s` : `${secs}s`;
+}
+
 export function createDefaultSamplePlan(
   aspect: AspectRatio = '9:16',
   style: VideoStyle = 'Minimal'
 ): ScenePlan {
-  // 15-second Bengali sample plan showcasing all 6 templates:
-  // 2.5 + 3.0 + 2.5 + 2.5 + 2.5 + 2.0 = 15.0s
   const scenes: ScenePlanItem[] = [
     {
       id: 'sample-1-title',
@@ -62,11 +117,11 @@ export function createDefaultSamplePlan(
         accent: '#6D6AF6',
       },
       texts: {
-        headline: 'শব্দ যখন দৃশ্যে রূপ নেয়',
-        subtitle: 'সহজ বাংলা স্ক্রিপ্ট থেকেই তৈরি হোক মোশন গ্রাফিক্স',
+        headline: 'Turn Words Into Motion',
+        subtitle: 'Clean typography and paced scenes in one place',
       },
-      narration: 'আপনার সহজ বাংলা স্ক্রিপ্ট থেকেই তৈরি হোক আকর্ষণীয় মোশন গ্রাফিক্স ভিডিও।',
-      highlightWords: ['দৃশ্যে', 'মোশন'],
+      narration: 'Turn your plain script into clear motion-graphics scenes.',
+      highlightWords: ['Motion', 'Words'],
       transition: 'fade',
     },
     {
@@ -80,15 +135,15 @@ export function createDefaultSamplePlan(
         accent: '#7C79FF',
       },
       texts: {
-        headline: 'তিনটি সহজ ধাপে সাজান',
+        headline: 'Three Simple Steps',
         items: [
-          'আপনার মূল বার্তা স্পষ্টভাবে লিখুন',
-          'অনুপাত ও ভিজ্যুয়াল স্টাইল বেছে নিন',
-          'ব্রাউজারেই প্রিভিউ ও রপ্তানি করুন',
+          'Write or paste your script',
+          'Pick ratio, voice, and style',
+          'Refine in chat and export MP4',
         ],
       },
-      narration: 'তিনটি সহজ ধাপে আপনার মূল বার্তা লিখুন, স্টাইল বেছে নিন আর ব্রাউজারেই প্রিভিউ দেখুন।',
-      highlightWords: ['স্পষ্টভাবে', 'রপ্তানি'],
+      narration: 'Write your script, choose a style, and export directly from your browser.',
+      highlightWords: ['Simple', 'MP4'],
       transition: 'slide',
     },
     {
@@ -102,14 +157,14 @@ export function createDefaultSamplePlan(
         accent: '#8A87FA',
       },
       texts: {
-        headline: 'প্রতি সেকেন্ডে ৩০ ফ্রেম মসৃণ গতি',
-        subtitle: 'ডিটারমিনিস্টিক ক্যানভাস রেন্ডারিং',
+        headline: 'Smooth Deterministic Rendering',
+        subtitle: 'Canvas 2D engine in browser',
         metricValue: 30,
         metricPrefix: '',
         metricSuffix: ' FPS',
       },
-      narration: 'প্রতি সেকেন্ডে ত্রিশ ফ্রেম গতির মসৃণ অ্যানিমেশন তৈরি হয় সরাসরি ক্যানভাসে।',
-      highlightWords: ['৩০', 'মসৃণ'],
+      narration: 'Every frame renders deterministically at thirty frames per second.',
+      highlightWords: ['Deterministic', '30'],
       transition: 'zoom',
     },
     {
@@ -123,11 +178,11 @@ export function createDefaultSamplePlan(
         accent: '#A78BFA',
       },
       texts: {
-        headline: 'ভালো গল্প সবসময় সহজ ও স্পষ্ট ভাষায় মানুষের মনে জায়গা করে নেয়।',
-        quoteAuthor: 'নমুনা বার্তা · JEXRA স্টুডিও',
+        headline: 'Great stories stay clear, concise, and easy to follow.',
+        quoteAuthor: 'JEXRA Sample',
       },
-      narration: 'ভালো গল্প সবসময় সহজ ও স্পষ্ট ভাষায় মানুষের মনে জায়গা করে নেয়।',
-      highlightWords: ['সহজ', 'স্পষ্ট'],
+      narration: 'Great stories stay clear, concise, and easy to follow.',
+      highlightWords: ['clear', 'concise'],
       transition: 'wipe',
     },
     {
@@ -141,15 +196,15 @@ export function createDefaultSamplePlan(
         accent: '#6366F1',
       },
       texts: {
-        headline: 'দর্শকের মনোযোগ ধরে রাখার হার',
+        headline: 'Viewer Attention Rate',
         bars: [
-          { label: 'সাধারণ লেখা', value: 38 },
-          { label: 'স্থির ছবি', value: 62 },
-          { label: 'মোশন গ্রাফিক্স', value: 92 },
+          { label: 'Plain text', value: 38 },
+          { label: 'Static slide', value: 62 },
+          { label: 'Motion video', value: 92 },
         ],
       },
-      narration: 'সাধারণ লেখার তুলনায় মোশন গ্রাফিক্স দর্শকের মনোযোগ অনেক বেশি ধরে রাখে।',
-      highlightWords: ['মনোযোগ'],
+      narration: 'Motion graphics hold viewer attention far longer than static text.',
+      highlightWords: ['Motion'],
       transition: 'slide',
     },
     {
@@ -163,10 +218,10 @@ export function createDefaultSamplePlan(
         accent: '#6D6AF6',
       },
       texts: {
-        headline: 'JEXRA স্টুডিও',
-        subtitle: 'এটি একটি ১৫ সেকেন্ডের নমুনা প্রিভিউ',
+        headline: 'JEXRA',
+        subtitle: '15-second sample preview',
       },
-      narration: 'এটি ছিল পনেরো সেকেন্ডের একটি নমুনা প্রিভিউ, তৈরি হয়েছে JEXRA স্টুডিওতে।',
+      narration: 'This fifteen-second sample preview is ready to edit.',
       highlightWords: ['JEXRA'],
       transition: 'fade',
     },
@@ -181,7 +236,11 @@ export function createDefaultSamplePlan(
   };
 }
 
-function sanitizeBackground(raw: unknown, warnings: string[], index: number): SceneBackground {
+function sanitizeBackground(
+  raw: unknown,
+  warnings: string[],
+  index: number
+): SceneBackground {
   const fallback: SceneBackground = {
     kind: 'gradient',
     primary: '#111522',
@@ -190,7 +249,7 @@ function sanitizeBackground(raw: unknown, warnings: string[], index: number): Sc
   };
 
   if (!raw || typeof raw !== 'object') {
-    warnings.push(`দৃশ্য ${index + 1}: ব্যাকগ্রাউন্ড তথ্য সঠিক না হওয়ায় ডিফল্ট ব্যবহার করা হয়েছে।`);
+    warnings.push(`Scene ${index + 1}: invalid background reset to default.`);
     return fallback;
   }
 
@@ -212,11 +271,8 @@ function sanitizeBackground(raw: unknown, warnings: string[], index: number): Sc
     ? candidate.accent.trim()
     : fallback.accent;
 
-  if (
-    !isSafeColor(candidate.primary) ||
-    !isSafeColor(candidate.secondary)
-  ) {
-    warnings.push(`দৃশ্য ${index + 1}: অবৈধ রঙের মান নিরাপদ ডিফল্টে পরিবর্তন করা হয়েছে।`);
+  if (!isSafeColor(candidate.primary) || !isSafeColor(candidate.secondary)) {
+    warnings.push(`Scene ${index + 1}: unsafe background colors replaced.`);
   }
 
   return { kind, primary, secondary, accent };
@@ -225,35 +281,33 @@ function sanitizeBackground(raw: unknown, warnings: string[], index: number): Sc
 function sanitizeBars(rawBars: unknown): SceneBarDatum[] {
   if (!Array.isArray(rawBars)) {
     return [
-      { label: 'ধাপ ১', value: 45 },
-      { label: 'ধাপ ২', value: 75 },
-      { label: 'ধাপ ৩', value: 90 },
+      { label: 'Step 1', value: 45 },
+      { label: 'Step 2', value: 75 },
+      { label: 'Step 3', value: 90 },
     ];
   }
 
-  const parsed = rawBars
-    .slice(0, 5)
-    .map((entry, idx) => {
-      if (!entry || typeof entry !== 'object') {
-        return { label: `আইটেম ${idx + 1}`, value: 50 };
-      }
-      const item = entry as Record<string, unknown>;
-      const label =
-        typeof item.label === 'string' && item.label.trim().length > 0
-          ? item.label.trim().slice(0, 40)
-          : `আইটেম ${idx + 1}`;
-      const rawVal = Number(item.value);
-      const value = Number.isFinite(rawVal)
-        ? Math.min(100, Math.max(1, Math.round(rawVal)))
-        : 50;
-      return { label, value };
-    });
+  const parsed = rawBars.slice(0, 5).map((entry, idx) => {
+    if (!entry || typeof entry !== 'object') {
+      return { label: `Item ${idx + 1}`, value: 50 };
+    }
+    const item = entry as Record<string, unknown>;
+    const label =
+      typeof item.label === 'string' && item.label.trim().length > 0
+        ? item.label.trim().slice(0, 40)
+        : `Item ${idx + 1}`;
+    const rawVal = Number(item.value);
+    const value = Number.isFinite(rawVal)
+      ? Math.min(100, Math.max(1, Math.round(rawVal)))
+      : 50;
+    return { label, value };
+  });
 
   return parsed.length > 0
     ? parsed
     : [
-        { label: 'ধাপ ১', value: 45 },
-        { label: 'ধাপ ২', value: 75 },
+        { label: 'Step 1', value: 45 },
+        { label: 'Step 2', value: 75 },
       ];
 }
 
@@ -263,9 +317,9 @@ function sanitizeTexts(
   warnings: string[],
   index: number
 ): SceneTexts {
-  const defaultHeadline = 'নমুনা দৃশ্য শিরোনাম';
+  const defaultHeadline = `Scene ${index + 1}`;
   if (!raw || typeof raw !== 'object') {
-    warnings.push(`দৃশ্য ${index + 1}: টেক্সট তথ্য অনুপস্থিত থাকায় ডিফল্ট বসানো হয়েছে।`);
+    warnings.push(`Scene ${index + 1}: missing text fields.`);
     return { headline: defaultHeadline };
   }
 
@@ -276,7 +330,7 @@ function sanitizeTexts(
       : defaultHeadline;
 
   if (headline === defaultHeadline && typeof candidate.headline !== 'string') {
-    warnings.push(`দৃশ্য ${index + 1}: শিরোনাম খালি থাকায় ডিফল্ট শিরোনাম ব্যবহৃত হয়েছে।`);
+    warnings.push(`Scene ${index + 1}: empty headline replaced.`);
   }
 
   const subtitle =
@@ -312,7 +366,8 @@ function sanitizeTexts(
       : undefined;
 
   const quoteAuthor =
-    typeof candidate.quoteAuthor === 'string' && candidate.quoteAuthor.trim().length > 0
+    typeof candidate.quoteAuthor === 'string' &&
+    candidate.quoteAuthor.trim().length > 0
       ? candidate.quoteAuthor.trim().slice(0, 80)
       : undefined;
 
@@ -326,7 +381,7 @@ function sanitizeTexts(
     subtitle,
     items:
       template === 'bullet_list' && (!items || items.length === 0)
-        ? ['প্রথম পয়েন্ট', 'দ্বিতীয় পয়েন্ট']
+        ? ['First point', 'Second point']
         : items,
     metricValue,
     metricPrefix,
@@ -343,36 +398,36 @@ export function validateScenePlan(input: unknown): ScenePlanValidationResult {
   if (!input || typeof input !== 'object') {
     return {
       plan: fallbackPlan,
-      warnings: ['দৃশ্য পরিকল্পনার কাঠামো সঠিক নয়; নিরাপদ নমুনা পরিকল্পনা লোড করা হয়েছে।'],
+      warnings: ['Invalid scene plan replaced with sample.'],
     };
   }
 
   const raw = input as Record<string, unknown>;
 
   if (raw.version !== 1) {
-    warnings.push('অজানা স্কিমা সংস্করণ; সংস্করণ ১ হিসেবে পড়া হয়েছে।');
+    warnings.push('Unknown plan version migrated to v1.');
   }
 
   let aspect: AspectRatio = '9:16';
   if (typeof raw.aspect === 'string' && VALID_ASPECTS.has(raw.aspect as AspectRatio)) {
     aspect = raw.aspect as AspectRatio;
   } else {
-    warnings.push('অজানা অনুপাত (aspect); ডিফল্ট 9:16 ব্যবহার করা হয়েছে।');
+    warnings.push('Unknown aspect ratio set to 9:16.');
   }
 
   if (raw.fps !== SCENE_PLAN_FPS) {
-    warnings.push('ফ্রেম রেট (fps) ৩০ এ নির্ধারণ করা হয়েছে।');
+    warnings.push('Frame rate set to 30 FPS.');
   }
 
   let style: VideoStyle = 'Minimal';
   if (typeof raw.style === 'string' && VALID_STYLES.has(raw.style as VideoStyle)) {
     style = raw.style as VideoStyle;
   } else {
-    warnings.push('অজানা ভিডিও স্টাইল; ডিফল্ট Minimal ব্যবহার করা হয়েছে।');
+    warnings.push('Unknown style set to Minimal.');
   }
 
   if (!Array.isArray(raw.scenes) || raw.scenes.length === 0) {
-    warnings.push('কোনো বৈধ দৃশ্য না থাকায় নমুনা দৃশ্য তালিকা ব্যবহার করা হয়েছে।');
+    warnings.push('Empty scene list replaced with sample.');
     return {
       plan: createDefaultSamplePlan(aspect, style),
       warnings,
@@ -392,7 +447,7 @@ export function validateScenePlan(input: unknown): ScenePlanValidationResult {
 
     let duration = Number(obj.duration);
     if (!Number.isFinite(duration) || duration < 0.5 || duration > 30) {
-      warnings.push(`দৃশ্য ${idx + 1}: সময়কাল ০.৫ থেকে ৩০ সেকেন্ডের মধ্যে সীমাবদ্ধ করা হয়েছে।`);
+      warnings.push(`Scene ${idx + 1}: duration clamped to 0.5–30s.`);
       duration = Number.isFinite(duration)
         ? Math.min(30, Math.max(0.5, duration))
         : 2.5;
@@ -406,7 +461,7 @@ export function validateScenePlan(input: unknown): ScenePlanValidationResult {
     ) {
       template = obj.template as SceneTemplate;
     } else {
-      warnings.push(`দৃশ্য ${idx + 1}: অজানা টেমপ্লেট থাকায় kinetic_title ব্যবহার হয়েছে।`);
+      warnings.push(`Scene ${idx + 1}: unknown template set to kinetic_title.`);
     }
 
     let transition: SceneTransition = 'fade';
@@ -416,7 +471,7 @@ export function validateScenePlan(input: unknown): ScenePlanValidationResult {
     ) {
       transition = obj.transition as SceneTransition;
     } else {
-      warnings.push(`দৃশ্য ${idx + 1}: অজানা ট্রানজিশন থাকায় fade ব্যবহার হয়েছে।`);
+      warnings.push(`Scene ${idx + 1}: unknown transition set to fade.`);
     }
 
     const background = sanitizeBackground(obj.background, warnings, idx);
@@ -517,117 +572,63 @@ export function getExportDimensions(
   };
 }
 
-export function parseVideoLengthSeconds(length: VideoLength): number {
-  if (length === '15s') return 15;
-  if (length === '60s') return 60;
-  if (length === '180s') return 180;
-  return 30;
-}
-
 export function assessScriptLengthFit(
   script: string,
   targetLength: VideoLength
-): {
-  status: 'ok' | 'too_short' | 'too_long';
-  wordCount: number;
-  targetSeconds: number;
-  recommendedLength: VideoLength;
-  message: string;
-} {
+): ScriptFitAssessment {
+  const normalized = normalizeVideoLength(targetLength);
   const trimmed = script.trim();
   const wordCount = trimmed ? trimmed.split(/\s+/).filter(Boolean).length : 0;
-  const targetSeconds = parseVideoLengthSeconds(targetLength);
+  const targetSeconds = parseVideoLengthSeconds(normalized, script);
+  const recommendedSeconds = estimateAutoVideoSeconds(script);
 
-  if (targetLength === '15s') {
-    if (wordCount < 5) {
-      return {
-        status: 'too_short',
-        wordCount,
-        targetSeconds,
-        recommendedLength: '15s',
-        message: `${wordCount} শব্দের স্ক্রিপ্টটি ১৫ সেকেন্ডের জন্য অনেক ছোট। আরও কয়েকটি তথ্য যোগ করলে দৃশ্যগুলো সুন্দরভাবে সাজানো যাবে।`,
-      };
-    }
-    if (wordCount > 48) {
-      const recommendedLength: VideoLength =
-        wordCount <= 100 ? '30s' : wordCount <= 210 ? '60s' : '180s';
+  if (normalized.mode === 'auto') {
+    if (wordCount > 450) {
       return {
         status: 'too_long',
         wordCount,
-        targetSeconds,
-        recommendedLength,
-        message: `${wordCount} শব্দের স্ক্রিপ্টটি ১৫ সেকেন্ডে স্বাচ্ছন্দ্যে পড়ার জন্য বেশ বড়। ${recommendedLength === '180s' ? '3 min' : recommendedLength} বেছে নিতে পারেন, অথবা মূল ভাব সংক্ষেপ করে ১৫ সেকেন্ডে তৈরি করতে পারেন।`,
+        targetSeconds: MAX_VIDEO_SECONDS,
+        recommendedLength: { mode: 'auto', seconds: MAX_VIDEO_SECONDS },
+        message: `${wordCount} words is long for 180s; scenes will summarize key points.`,
       };
     }
-  } else if (targetLength === '30s') {
-    if (wordCount < 12) {
-      return {
-        status: 'too_short',
-        wordCount,
-        targetSeconds,
-        recommendedLength: '15s',
-        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৩০ সেকেন্ডের জন্য কিছুটা ছোট। ১৫ সেকেন্ডে দৃশ্যগুলো আরও গতিশীল লাগবে।`,
-      };
-    }
-    if (wordCount > 100) {
-      const recommendedLength: VideoLength = wordCount <= 210 ? '60s' : '180s';
-      return {
-        status: 'too_long',
-        wordCount,
-        targetSeconds,
-        recommendedLength,
-        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৩০ সেকেন্ডে পড়তে তাড়াহুড়ো হতে পারে। ${recommendedLength === '180s' ? '3 min' : '৬০ সেকেন্ড'} নিলে প্রতিটি পয়েন্ট পড়ার সুযোগ থাকবে।`,
-      };
-    }
-  } else if (targetLength === '60s') {
-    if (wordCount < 26) {
-      const recommendedLength: VideoLength = wordCount < 14 ? '15s' : '30s';
-      return {
-        status: 'too_short',
-        wordCount,
-        targetSeconds,
-        recommendedLength,
-        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৬০ সেকেন্ডের ভিডিওর জন্য অনেক ছোট। ${recommendedLength} নিলে দর্শকের মনোযোগ ধরে রাখা সহজ হবে।`,
-      };
-    }
-    if (wordCount > 210) {
-      return {
-        status: 'too_long',
-        wordCount,
-        targetSeconds,
-        recommendedLength: '180s',
-        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৬০ সেকেন্ডের জন্য খুব দীর্ঘ। 3 min বেছে নিলে পুরো স্ক্রিপ্টটি স্বাচ্ছন্দ্যে সাজানো যাবে, অথবা ৬০ সেকেন্ডের সারসংক্ষেপ বানাতে পারেন।`,
-      };
-    }
-  } else {
-    // 180s (3 min)
-    if (wordCount < 75) {
-      const recommendedLength: VideoLength =
-        wordCount < 16 ? '15s' : wordCount < 45 ? '30s' : '60s';
-      return {
-        status: 'too_short',
-        wordCount,
-        targetSeconds,
-        recommendedLength,
-        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৩ মিনিটের ভিডিওর জন্য অনেক ছোট। ${recommendedLength} বেছে নিলে দৃশ্যগুলো আরও প্রাণবন্ত লাগবে।`,
-      };
-    }
-    if (wordCount > 620) {
-      return {
-        status: 'too_long',
-        wordCount,
-        targetSeconds,
-        recommendedLength: '180s',
-        message: `${wordCount} শব্দের স্ক্রিপ্টটি ৩ মিনিটের জন্য বেশ বড়। চাইলে স্ক্রিপ্ট একটু সংক্ষেপ করতে পারেন, অথবা ৩ মিনিটের সারসংক্ষেপ বানাতে পারেন।`,
-      };
-    }
+    return {
+      status: 'ok',
+      wordCount,
+      targetSeconds,
+      recommendedLength: { mode: 'auto', seconds: targetSeconds },
+      message: '',
+    };
+  }
+
+  const minComfortableWords = Math.max(4, Math.floor(targetSeconds * 0.6));
+  const maxComfortableWords = Math.max(45, Math.ceil(targetSeconds * 3.1));
+
+  if (wordCount < minComfortableWords) {
+    return {
+      status: 'too_short',
+      wordCount,
+      targetSeconds,
+      recommendedLength: { mode: 'auto', seconds: recommendedSeconds },
+      message: `${wordCount} words fits better around ${recommendedSeconds}s.`,
+    };
+  }
+
+  if (wordCount > maxComfortableWords) {
+    return {
+      status: 'too_long',
+      wordCount,
+      targetSeconds,
+      recommendedLength: { mode: 'auto', seconds: recommendedSeconds },
+      message: `${wordCount} words is dense for ${targetSeconds}s; ${recommendedSeconds}s recommended.`,
+    };
   }
 
   return {
     status: 'ok',
     wordCount,
     targetSeconds,
-    recommendedLength: targetLength,
+    recommendedLength: normalized,
     message: '',
   };
 }
@@ -844,7 +845,7 @@ export function getEffectiveSceneNarration(scene: ScenePlanItem): string {
   const parts = [scene.texts.headline, scene.texts.subtitle]
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     .map((v) => v.trim());
-  return parts.join('। ');
+  return parts.join('. ');
 }
 
 export function validateGeneratedScenePlanResponse(
@@ -898,7 +899,7 @@ export function validateGeneratedScenePlanResponse(
   }
 
   const rawTotal = scenes.reduce((sum, s) => sum + s.duration, 0);
-  const tolerance = Math.max(2.0, context.targetLengthSeconds * 0.12);
+  const tolerance = Math.max(2.5, context.targetLengthSeconds * 0.16);
   if (Math.abs(rawTotal - context.targetLengthSeconds) > tolerance) {
     return {
       ok: false,
@@ -908,7 +909,6 @@ export function validateGeneratedScenePlanResponse(
     };
   }
 
-  // Normalize durations cleanly to hit targetLengthSeconds at 0.1s precision
   const scale = context.targetLengthSeconds / rawTotal;
   const normalized = scenes.map((s) => ({
     ...s,
@@ -972,7 +972,8 @@ export function validateSingleGeneratedScene(
     ok: true,
     scene: {
       ...res.scene,
-      duration: Math.round(Math.min(15, Math.max(1.2, context.targetDuration)) * 10) / 10,
+      duration:
+        Math.round(Math.min(15, Math.max(1.2, context.targetDuration)) * 10) / 10,
     },
   };
 }
@@ -999,7 +1000,7 @@ export function adaptSceneTemplate(
       nextTexts.items =
         candidates.length >= 2
           ? candidates
-          : [nextTexts.headline, nextTexts.subtitle || 'মূল বক্তব্য'];
+          : [nextTexts.headline, nextTexts.subtitle || 'Key point'];
     }
   } else if (nextTemplate === 'big_number') {
     if (!Number.isFinite(nextTexts.metricValue)) {
@@ -1018,9 +1019,9 @@ export function adaptSceneTemplate(
   } else if (nextTemplate === 'bar_chart') {
     if (!nextTexts.bars || nextTexts.bars.length < 2) {
       nextTexts.bars = [
-        { label: nextTexts.items?.[0] || 'ধাপ ১', value: 45 },
-        { label: nextTexts.items?.[1] || 'ধাপ ২', value: 75 },
-        { label: nextTexts.items?.[2] || 'ধাপ ৩', value: 92 },
+        { label: nextTexts.items?.[0] || 'Step 1', value: 45 },
+        { label: nextTexts.items?.[1] || 'Step 2', value: 75 },
+        { label: nextTexts.items?.[2] || 'Step 3', value: 92 },
       ];
     }
   } else if (nextTemplate === 'quote') {
@@ -1055,10 +1056,6 @@ const TRANSITION_ORDER: readonly SceneTransition[] = [
   'wipe',
 ];
 
-/**
- * One-Tap Remix: refreshes visual layout (templates, transitions, dark palette moods)
- * without altering narration, numbers, core text meaning, or durations.
- */
 export function remixScenePlanLocally(
   plan: ScenePlan,
   remixStep = 1
@@ -1129,4 +1126,3 @@ export function remixScenePlanLocally(
     scenes: remixedScenes,
   };
 }
-

@@ -2,16 +2,16 @@ import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'JEXRA — স্ক্রিপ্ট থেকে মোশন-গ্রাফিক্স ভিডিও',
+    name: 'JEXRA — Script to Motion Video',
     short_name: 'JEXRA',
     description:
-      'স্ক্রিপ্ট থেকে মোশন-গ্রাফিক্স ভিডিও তৈরির মোবাইল-ফার্স্ট স্টুডিও।',
+      'Mobile-first studio that turns a script into a motion-graphics video in your browser.',
     start_url: '/',
     display: 'standalone',
     orientation: 'portrait',
-    background_color: '#0C0E14',
-    theme_color: '#0C0E14',
-    lang: 'bn',
+    background_color: '#0A0C10',
+    theme_color: '#0A0C10',
+    lang: 'en',
     icons: [
       {
         src: '/pwa-192x192.png',

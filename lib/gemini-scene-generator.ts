@@ -1,3 +1,4 @@
+import { DEFAULT_TEXT_MODEL_ID } from './models';
 import {
   parseVideoLengthSeconds,
   scriptContainsNumbers,
@@ -7,7 +8,9 @@ import {
 import { STRINGS } from './strings';
 import type {
   AspectRatio,
+  AttemptCategory,
   GenerationProgressState,
+  ModelAttemptDetail,
   ModelAvailabilityMap,
   ReferenceStyleProfile,
   ScenePlan,
@@ -25,6 +28,12 @@ const FALLBACK_MODEL_TAIL = [
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
 ] as const;
+
+export function redactSecrets(input: string): string {
+  return input
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]');
+}
 
 const SCENE_ITEM_SCHEMA = {
   type: 'OBJECT',
@@ -122,9 +131,16 @@ const SINGLE_SCENE_RESPONSE_SCHEMA = {
 
 export function buildModelFallbackOrder(
   selectedTextModel: string,
-  modelAvailability: ModelAvailabilityMap | null
+  modelAvailability: ModelAvailabilityMap | null,
+  textModelMode: 'auto' | 'specific' = 'auto'
 ): string[] {
-  const ordered = [selectedTextModel, ...FALLBACK_MODEL_TAIL].filter(Boolean);
+  const ordered =
+    textModelMode === 'auto'
+      ? [DEFAULT_TEXT_MODEL_ID, ...FALLBACK_MODEL_TAIL, selectedTextModel].filter(
+          Boolean
+        )
+      : [selectedTextModel, ...FALLBACK_MODEL_TAIL].filter(Boolean);
+
   const deduped: string[] = [];
   for (const modelId of ordered) {
     if (!deduped.includes(modelId)) {
@@ -158,6 +174,7 @@ interface GeminiRestErrorPayload {
 
 type AttemptFailureKind =
   | 'invalid_key'
+  | 'quota_zero'
   | 'rate_limit'
   | 'not_found'
   | 'server_error'
@@ -169,10 +186,19 @@ type AttemptFailureKind =
 
 class GeminiCallError extends Error {
   readonly kind: AttemptFailureKind;
+  readonly detail?: ModelAttemptDetail;
+  attempts?: ModelAttemptDetail[];
 
-  constructor(kind: AttemptFailureKind, message: string) {
+  constructor(
+    kind: AttemptFailureKind,
+    message: string,
+    detail?: ModelAttemptDetail,
+    attempts?: ModelAttemptDetail[]
+  ) {
     super(message);
     this.kind = kind;
+    this.detail = detail;
+    this.attempts = attempts;
   }
 }
 
@@ -206,11 +232,15 @@ function waitWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 function classifyHttpError(
+  modelId: string,
   status: number,
   payload: GeminiRestErrorPayload | null
 ): GeminiCallError {
   const apiStatus = payload?.error?.status ?? '';
-  const apiMsg = (payload?.error?.message ?? '').toLowerCase();
+  const rawMessage = redactSecrets(
+    payload?.error?.message?.trim() || `HTTP ${status}`
+  );
+  const apiMsg = rawMessage.toLowerCase();
 
   const looksLikeBadKey =
     status === 401 ||
@@ -223,20 +253,54 @@ function classifyHttpError(
         apiMsg.includes('invalid key')));
 
   if (looksLikeBadKey) {
-    return new GeminiCallError('invalid_key', STRINGS.generation.errorInvalidKey);
+    const detail: ModelAttemptDetail = {
+      modelId,
+      httpStatus: status,
+      googleStatus: apiStatus || undefined,
+      message: rawMessage,
+      category: 'auth',
+    };
+    return new GeminiCallError(
+      'invalid_key',
+      STRINGS.generation.errorInvalidKey,
+      detail
+    );
   }
 
   if (status === 429 || apiStatus === 'RESOURCE_EXHAUSTED') {
+    const isQuotaZero =
+      apiMsg.includes('limit: 0') ||
+      apiMsg.includes('limit:0') ||
+      /free_tier.*quota.*\b0\b/i.test(apiMsg);
+    const category: AttemptCategory = isQuotaZero ? 'quota_zero' : 'rate_limit';
+    const detail: ModelAttemptDetail = {
+      modelId,
+      httpStatus: status,
+      googleStatus: apiStatus || undefined,
+      message: rawMessage,
+      category,
+    };
     return new GeminiCallError(
-      'rate_limit',
-      STRINGS.generation.errorRateLimitOrServer
+      isQuotaZero ? 'quota_zero' : 'rate_limit',
+      isQuotaZero
+        ? STRINGS.generation.errorQuotaZero
+        : STRINGS.generation.errorRateLimitOrServer,
+      detail
     );
   }
 
   if (status === 404 || apiStatus === 'NOT_FOUND') {
+    const detail: ModelAttemptDetail = {
+      modelId,
+      httpStatus: status,
+      googleStatus: apiStatus || undefined,
+      message: rawMessage,
+      category: 'not_found',
+    };
     return new GeminiCallError(
       'not_found',
-      STRINGS.generation.errorRateLimitOrServer
+      STRINGS.generation.errorRateLimitOrServer,
+      detail
     );
   }
 
@@ -245,13 +309,32 @@ function classifyHttpError(
     apiStatus === 'INTERNAL' ||
     apiStatus === 'UNAVAILABLE'
   ) {
+    const detail: ModelAttemptDetail = {
+      modelId,
+      httpStatus: status,
+      googleStatus: apiStatus || undefined,
+      message: rawMessage,
+      category: 'server',
+    };
     return new GeminiCallError(
       'server_error',
-      STRINGS.generation.errorRateLimitOrServer
+      STRINGS.generation.errorRateLimitOrServer,
+      detail
     );
   }
 
-  return new GeminiCallError('bad_request', STRINGS.generation.errorGeneric);
+  const detail: ModelAttemptDetail = {
+    modelId,
+    httpStatus: status,
+    googleStatus: apiStatus || undefined,
+    message: rawMessage,
+    category: 'bad_request',
+  };
+  return new GeminiCallError(
+    'bad_request',
+    STRINGS.generation.errorGeneric,
+    detail
+  );
 }
 
 function stripJsonFences(text: string): string {
@@ -267,6 +350,7 @@ async function callGeminiStructuredOnce(params: {
   userPrompt: string;
   responseSchema: unknown;
   isRepair: boolean;
+  attemptsSoFar: ModelAttemptDetail[];
   onProgress: (state: GenerationProgressState) => void;
   signal?: AbortSignal;
 }): Promise<string> {
@@ -277,12 +361,18 @@ async function callGeminiStructuredOnce(params: {
     userPrompt,
     responseSchema,
     isRepair,
+    attemptsSoFar,
     onProgress,
     signal,
   } = params;
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    throw new GeminiCallError('offline', STRINGS.generation.errorOffline);
+    throw new GeminiCallError('offline', STRINGS.generation.errorOffline, {
+      modelId,
+      httpStatus: null,
+      message: 'Browser offline',
+      category: 'offline',
+    });
   }
   if (signal?.aborted) {
     throw new GeminiCallError('canceled', STRINGS.generation.errorCanceled);
@@ -292,6 +382,7 @@ async function callGeminiStructuredOnce(params: {
     stage: 'sending',
     activeModel: modelId,
     isRepair,
+    attempts: attemptsSoFar.length > 0 ? [...attemptsSoFar] : undefined,
   });
 
   const attemptController = new AbortController();
@@ -336,6 +427,7 @@ async function callGeminiStructuredOnce(params: {
       stage: 'receiving',
       activeModel: modelId,
       isRepair,
+      attempts: attemptsSoFar.length > 0 ? [...attemptsSoFar] : undefined,
     });
 
     let payload: GeminiRestErrorPayload | null = null;
@@ -346,7 +438,7 @@ async function callGeminiStructuredOnce(params: {
     }
 
     if (!response.ok) {
-      throw classifyHttpError(response.status, payload);
+      throw classifyHttpError(modelId, response.status, payload);
     }
 
     const parts = payload?.candidates?.[0]?.content?.parts ?? [];
@@ -356,9 +448,22 @@ async function callGeminiStructuredOnce(params: {
       .trim();
 
     if (!rawText) {
+      const finishReason = payload?.candidates?.[0]?.finishReason;
+      const blockReason = payload?.promptFeedback?.blockReason;
+      const reasonMsg = blockReason
+        ? `Blocked: ${blockReason}`
+        : finishReason
+          ? `Empty candidates (${finishReason})`
+          : 'Empty model output';
       throw new GeminiCallError(
         'empty_response',
-        STRINGS.generation.errorInvalidOutputAfterRepair
+        STRINGS.generation.errorInvalidOutputAfterRepair,
+        {
+          modelId,
+          httpStatus: response.status,
+          message: reasonMsg,
+          category: 'empty',
+        }
       );
     }
 
@@ -371,14 +476,32 @@ async function callGeminiStructuredOnce(params: {
       throw new GeminiCallError('canceled', STRINGS.generation.errorCanceled);
     }
     if (timedOut || isAbortError(error)) {
-      throw new GeminiCallError('timeout', STRINGS.generation.errorTimeout);
+      throw new GeminiCallError('timeout', STRINGS.generation.errorTimeout, {
+        modelId,
+        httpStatus: null,
+        message: `Timed out after ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s`,
+        category: 'timeout',
+      });
     }
     const isOffline =
       typeof navigator !== 'undefined' && navigator.onLine === false;
     if (isOffline) {
-      throw new GeminiCallError('offline', STRINGS.generation.errorOffline);
+      throw new GeminiCallError('offline', STRINGS.generation.errorOffline, {
+        modelId,
+        httpStatus: null,
+        message: 'Browser offline',
+        category: 'offline',
+      });
     }
-    throw new GeminiCallError('server_error', STRINGS.generation.errorGeneric);
+    const networkMsg = redactSecrets(
+      error instanceof Error && error.message ? error.message : 'Network error'
+    );
+    throw new GeminiCallError('server_error', STRINGS.generation.errorGeneric, {
+      modelId,
+      httpStatus: null,
+      message: networkMsg,
+      category: 'server',
+    });
   } finally {
     window.clearTimeout(timeoutTimer);
     signal?.removeEventListener('abort', onParentAbort);
@@ -392,6 +515,7 @@ async function callWithFallbackAndRetries(params: {
   userPrompt: string;
   responseSchema: unknown;
   isRepair: boolean;
+  attemptsLog: ModelAttemptDetail[];
   onProgress: (state: GenerationProgressState) => void;
   signal?: AbortSignal;
 }): Promise<{ rawText: string; modelUsed: string }> {
@@ -409,6 +533,7 @@ async function callWithFallbackAndRetries(params: {
           userPrompt: params.userPrompt,
           responseSchema: params.responseSchema,
           isRepair: params.isRepair,
+          attemptsSoFar: params.attemptsLog,
           onProgress: params.onProgress,
           signal: params.signal,
         });
@@ -417,7 +542,17 @@ async function callWithFallbackAndRetries(params: {
         const callErr =
           err instanceof GeminiCallError
             ? err
-            : new GeminiCallError('server_error', STRINGS.generation.errorGeneric);
+            : new GeminiCallError('server_error', STRINGS.generation.errorGeneric, {
+                modelId,
+                httpStatus: null,
+                message: redactSecrets(
+                  err instanceof Error ? err.message : 'Unknown error'
+                ),
+                category: 'server',
+              });
+        if (callErr.detail) {
+          params.attemptsLog.push(callErr.detail);
+        }
         lastError = callErr;
 
         // Immediate hard-stops: invalid key, canceled, offline, or non-retryable 400
@@ -427,11 +562,12 @@ async function callWithFallbackAndRetries(params: {
           callErr.kind === 'offline' ||
           callErr.kind === 'bad_request'
         ) {
+          callErr.attempts = [...params.attemptsLog];
           throw callErr;
         }
 
-        // Model does not exist: move immediately to next fallback model
-        if (callErr.kind === 'not_found') {
+        // Model does not exist or quota is strictly 0: move immediately to next fallback model
+        if (callErr.kind === 'not_found' || callErr.kind === 'quota_zero') {
           break;
         }
 
@@ -445,10 +581,27 @@ async function callWithFallbackAndRetries(params: {
     }
   }
 
-  throw (
+  const allQuotaZero =
+    params.attemptsLog.length > 0 &&
+    params.attemptsLog.every((a) => a.category === 'quota_zero');
+
+  const finalErr =
     lastError ??
-    new GeminiCallError('server_error', STRINGS.generation.errorRateLimitOrServer)
-  );
+    new GeminiCallError('server_error', STRINGS.generation.errorRateLimitOrServer);
+  const resolvedErr = allQuotaZero
+    ? new GeminiCallError(
+        'quota_zero',
+        STRINGS.generation.errorQuotaZero,
+        finalErr.detail,
+        [...params.attemptsLog]
+      )
+    : new GeminiCallError(
+        finalErr.kind,
+        finalErr.message,
+        finalErr.detail,
+        [...params.attemptsLog]
+      );
+  throw resolvedErr;
 }
 
 const SYSTEM_INSTRUCTION = [
@@ -623,6 +776,7 @@ export interface GenerateScenePlanError {
   ok: false;
   stage: 'error' | 'canceled';
   message: string;
+  attempts?: ModelAttemptDetail[];
 }
 
 async function generatePlanBlockWithRepair(params: {
@@ -636,6 +790,7 @@ async function generatePlanBlockWithRepair(params: {
   validationScript: string;
   sectionIndex?: number;
   totalSections?: number;
+  attemptsLog: ModelAttemptDetail[];
   onProgress: (state: GenerationProgressState) => void;
   signal?: AbortSignal;
 }): Promise<{ ok: true; plan: ScenePlan; modelUsed: string } | { ok: false; message: string }> {
@@ -648,6 +803,9 @@ async function generatePlanBlockWithRepair(params: {
       ...base,
       sectionIndex: params.sectionIndex,
       totalSections: params.totalSections,
+      attempts:
+        base.attempts ??
+        (params.attemptsLog.length > 0 ? [...params.attemptsLog] : undefined),
       message:
         base.message ??
         (sectionTag &&
@@ -666,6 +824,7 @@ async function generatePlanBlockWithRepair(params: {
     userPrompt: params.prompt,
     responseSchema: SCENE_PLAN_RESPONSE_SCHEMA,
     isRepair: false,
+    attemptsLog: params.attemptsLog,
     onProgress: emitProgress,
     signal: params.signal,
   });
@@ -694,8 +853,20 @@ async function generatePlanBlockWithRepair(params: {
       };
     }
     firstErrors = check.errors;
+    params.attemptsLog.push({
+      modelId: firstCall.modelUsed,
+      httpStatus: 200,
+      message: `Schema check failed: ${firstErrors.slice(0, 2).join('; ')}`,
+      category: 'schema',
+    });
   } catch {
     firstErrors = ['Response was not valid JSON.'];
+    params.attemptsLog.push({
+      modelId: firstCall.modelUsed,
+      httpStatus: 200,
+      message: 'Response was not valid JSON.',
+      category: 'schema',
+    });
   }
 
   const repairModels = [
@@ -722,6 +893,7 @@ async function generatePlanBlockWithRepair(params: {
     userPrompt: repairPrompt,
     responseSchema: SCENE_PLAN_RESPONSE_SCHEMA,
     isRepair: true,
+    attemptsLog: params.attemptsLog,
     onProgress: emitProgress,
     signal: params.signal,
   });
@@ -749,8 +921,19 @@ async function generatePlanBlockWithRepair(params: {
         modelUsed: repairCall.modelUsed,
       };
     }
+    params.attemptsLog.push({
+      modelId: repairCall.modelUsed,
+      httpStatus: 200,
+      message: `Repair check failed: ${repairCheck.errors.slice(0, 2).join('; ')}`,
+      category: 'schema',
+    });
   } catch {
-    // Fall through
+    params.attemptsLog.push({
+      modelId: repairCall.modelUsed,
+      httpStatus: 200,
+      message: 'Repair output was not valid JSON.',
+      category: 'schema',
+    });
   }
 
   return {
@@ -762,6 +945,7 @@ async function generatePlanBlockWithRepair(params: {
 export async function generateScenePlanWithGemini(params: {
   apiKey: string;
   selectedTextModel: string;
+  textModelMode?: 'auto' | 'specific';
   modelAvailability: ModelAvailabilityMap | null;
   script: string;
   style: VideoStyle;
@@ -774,7 +958,8 @@ export async function generateScenePlanWithGemini(params: {
 }): Promise<GenerateScenePlanResult | GenerateScenePlanError> {
   const models = buildModelFallbackOrder(
     params.selectedTextModel,
-    params.modelAvailability
+    params.modelAvailability,
+    params.textModelMode ?? 'auto'
   );
 
   if (models.length === 0) {
@@ -788,7 +973,8 @@ export async function generateScenePlanWithGemini(params: {
     return { ok: false, stage: 'error', message: msg };
   }
 
-  const targetSeconds = parseVideoLengthSeconds(params.length);
+  const targetSeconds = parseVideoLengthSeconds(params.length, params.script);
+  const attemptsLog: ModelAttemptDetail[] = [];
 
   try {
     // Sectioned sequential generation for long videos (> 60s, e.g. 3 min / 180s)
@@ -828,18 +1014,26 @@ export async function generateScenePlanWithGemini(params: {
           validationScript: sectionScript,
           sectionIndex: i + 1,
           totalSections: sectionCount,
+          attemptsLog,
           onProgress: params.onProgress,
           signal: params.signal,
         });
 
         if (!blockResult.ok) {
+          const attempts = attemptsLog.length > 0 ? [...attemptsLog] : undefined;
           params.onProgress({
             stage: 'error',
             activeModel: lastModelUsed,
             isRepair: true,
             message: blockResult.message,
+            attempts,
           });
-          return { ok: false, stage: 'error', message: blockResult.message };
+          return {
+            ok: false,
+            stage: 'error',
+            message: blockResult.message,
+            attempts,
+          };
         }
 
         lastModelUsed = blockResult.modelUsed;
@@ -869,6 +1063,7 @@ export async function generateScenePlanWithGemini(params: {
         stage: 'ready',
         activeModel: lastModelUsed,
         isRepair: false,
+        attempts: attemptsLog.length > 0 ? [...attemptsLog] : undefined,
       });
 
       return {
@@ -897,18 +1092,26 @@ export async function generateScenePlanWithGemini(params: {
       targetSeconds,
       smartText: params.smartText,
       validationScript: params.script,
+      attemptsLog,
       onProgress: params.onProgress,
       signal: params.signal,
     });
 
     if (!singleResult.ok) {
+      const attempts = attemptsLog.length > 0 ? [...attemptsLog] : undefined;
       params.onProgress({
         stage: 'error',
         activeModel: null,
         isRepair: true,
         message: singleResult.message,
+        attempts,
       });
-      return { ok: false, stage: 'error', message: singleResult.message };
+      return {
+        ok: false,
+        stage: 'error',
+        message: singleResult.message,
+        attempts,
+      };
     }
 
     const finalPlan: ScenePlan = params.styleProfile
@@ -919,6 +1122,7 @@ export async function generateScenePlanWithGemini(params: {
       stage: 'ready',
       activeModel: singleResult.modelUsed,
       isRepair: false,
+      attempts: attemptsLog.length > 0 ? [...attemptsLog] : undefined,
     });
     return {
       ok: true,
@@ -931,14 +1135,27 @@ export async function generateScenePlanWithGemini(params: {
         ? err
         : new GeminiCallError('server_error', STRINGS.generation.errorGeneric);
 
+    const attempts =
+      callErr.attempts && callErr.attempts.length > 0
+        ? callErr.attempts
+        : attemptsLog.length > 0
+          ? [...attemptsLog]
+          : undefined;
+
     if (callErr.kind === 'canceled') {
       params.onProgress({
         stage: 'canceled',
         activeModel: null,
         isRepair: false,
         message: callErr.message,
+        attempts,
       });
-      return { ok: false, stage: 'canceled', message: callErr.message };
+      return {
+        ok: false,
+        stage: 'canceled',
+        message: callErr.message,
+        attempts,
+      };
     }
 
     params.onProgress({
@@ -946,14 +1163,21 @@ export async function generateScenePlanWithGemini(params: {
       activeModel: null,
       isRepair: false,
       message: callErr.message,
+      attempts,
     });
-    return { ok: false, stage: 'error', message: callErr.message };
+    return {
+      ok: false,
+      stage: 'error',
+      message: callErr.message,
+      attempts,
+    };
   }
 }
 
 export async function regenerateSingleSceneWithGemini(params: {
   apiKey: string;
   selectedTextModel: string;
+  textModelMode?: 'auto' | 'specific';
   modelAvailability: ModelAvailabilityMap | null;
   script: string;
   plan: ScenePlan;
@@ -963,7 +1187,12 @@ export async function regenerateSingleSceneWithGemini(params: {
   signal?: AbortSignal;
 }): Promise<
   | { ok: true; scene: ScenePlanItem; modelUsed: string }
-  | { ok: false; stage: 'error' | 'canceled'; message: string }
+  | {
+      ok: false;
+      stage: 'error' | 'canceled';
+      message: string;
+      attempts?: ModelAttemptDetail[];
+    }
 > {
   const targetScene = params.plan.scenes[params.sceneIndex];
   if (!targetScene) {
@@ -976,7 +1205,8 @@ export async function regenerateSingleSceneWithGemini(params: {
 
   const models = buildModelFallbackOrder(
     params.selectedTextModel,
-    params.modelAvailability
+    params.modelAvailability,
+    params.textModelMode ?? 'auto'
   );
 
   if (models.length === 0) {
@@ -1007,6 +1237,8 @@ export async function regenerateSingleSceneWithGemini(params: {
     `</USER_SCRIPT_DATA>`,
   ].join('\n');
 
+  const attemptsLog: ModelAttemptDetail[] = [];
+
   try {
     const firstCall = await callWithFallbackAndRetries({
       apiKey: params.apiKey,
@@ -1015,6 +1247,7 @@ export async function regenerateSingleSceneWithGemini(params: {
       userPrompt: prompt,
       responseSchema: SINGLE_SCENE_RESPONSE_SCHEMA,
       isRepair: false,
+      attemptsLog,
       onProgress: params.onProgress,
       signal: params.signal,
     });
@@ -1023,6 +1256,7 @@ export async function regenerateSingleSceneWithGemini(params: {
       stage: 'checking',
       activeModel: firstCall.modelUsed,
       isRepair: false,
+      attempts: attemptsLog.length > 0 ? [...attemptsLog] : undefined,
     });
 
     let firstErrors: string[] = [];
@@ -1039,6 +1273,7 @@ export async function regenerateSingleSceneWithGemini(params: {
           stage: 'ready',
           activeModel: firstCall.modelUsed,
           isRepair: false,
+          attempts: attemptsLog.length > 0 ? [...attemptsLog] : undefined,
         });
         return {
           ok: true,
@@ -1071,6 +1306,7 @@ export async function regenerateSingleSceneWithGemini(params: {
       userPrompt: repairPrompt,
       responseSchema: SINGLE_SCENE_RESPONSE_SCHEMA,
       isRepair: true,
+      attemptsLog,
       onProgress: params.onProgress,
       signal: params.signal,
     });
@@ -1079,6 +1315,7 @@ export async function regenerateSingleSceneWithGemini(params: {
       stage: 'checking',
       activeModel: repairCall.modelUsed,
       isRepair: true,
+      attempts: attemptsLog.length > 0 ? [...attemptsLog] : undefined,
     });
 
     try {
@@ -1094,6 +1331,7 @@ export async function regenerateSingleSceneWithGemini(params: {
           stage: 'ready',
           activeModel: repairCall.modelUsed,
           isRepair: true,
+          attempts: attemptsLog.length > 0 ? [...attemptsLog] : undefined,
         });
         return {
           ok: true,
@@ -1106,18 +1344,27 @@ export async function regenerateSingleSceneWithGemini(params: {
     }
 
     const failMsg = STRINGS.generation.errorInvalidOutputAfterRepair;
+    const attempts = attemptsLog.length > 0 ? [...attemptsLog] : undefined;
     params.onProgress({
       stage: 'error',
       activeModel: repairCall.modelUsed,
       isRepair: true,
       message: failMsg,
+      attempts,
     });
-    return { ok: false, stage: 'error', message: failMsg };
+    return { ok: false, stage: 'error', message: failMsg, attempts };
   } catch (err) {
     const callErr =
       err instanceof GeminiCallError
         ? err
         : new GeminiCallError('server_error', STRINGS.generation.errorGeneric);
+
+    const attempts =
+      callErr.attempts && callErr.attempts.length > 0
+        ? callErr.attempts
+        : attemptsLog.length > 0
+          ? [...attemptsLog]
+          : undefined;
 
     if (callErr.kind === 'canceled') {
       params.onProgress({
@@ -1125,8 +1372,14 @@ export async function regenerateSingleSceneWithGemini(params: {
         activeModel: null,
         isRepair: false,
         message: callErr.message,
+        attempts,
       });
-      return { ok: false, stage: 'canceled', message: callErr.message };
+      return {
+        ok: false,
+        stage: 'canceled',
+        message: callErr.message,
+        attempts,
+      };
     }
 
     params.onProgress({
@@ -1134,7 +1387,13 @@ export async function regenerateSingleSceneWithGemini(params: {
       activeModel: null,
       isRepair: false,
       message: callErr.message,
+      attempts,
     });
-    return { ok: false, stage: 'error', message: callErr.message };
+    return {
+      ok: false,
+      stage: 'error',
+      message: callErr.message,
+      attempts,
+    };
   }
 }

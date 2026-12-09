@@ -1,8 +1,13 @@
-export type AppScreen = 'home' | 'studio' | 'settings';
+export type AppScreen = 'home' | 'workspace';
 
 export type AspectRatio = '9:16' | '16:9' | '1:1';
 export type Resolution = '720p' | '1080p';
-export type VideoLength = '15s' | '30s' | '60s' | '180s';
+export type LegacyVideoLength = '15s' | '30s' | '60s' | '180s';
+export interface VideoLengthConfig {
+  mode: 'auto' | 'custom';
+  seconds: number;
+}
+export type VideoLength = VideoLengthConfig | LegacyVideoLength;
 export type VideoStyle = 'Minimal' | 'Bold' | 'Cinematic' | 'Explainer';
 export type RenderEngine = 'Canvas';
 
@@ -61,7 +66,7 @@ export interface ProjectOptions {
   smartText: boolean;
   aspectRatio: AspectRatio;
   resolution: Resolution;
-  length: VideoLength;
+  length: VideoLengthConfig;
   style: VideoStyle;
   engine: RenderEngine;
 }
@@ -160,6 +165,33 @@ export interface PreviousPlanSnapshot {
   targetLength?: VideoLength;
 }
 
+export interface UndoSnapshot {
+  id: string;
+  label: string;
+  createdAt: number;
+  scenePlan: ScenePlan;
+  planSource: PlanSource;
+  generatedWithModel?: string;
+  options?: ProjectOptions;
+}
+
+export interface ChatClarifyOption {
+  label: string;
+  instruction: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  createdAt: number;
+  aiGenerated?: boolean;
+  summary?: string;
+  undoSnapshotId?: string;
+  clarifyOptions?: ChatClarifyOption[];
+  droppedWarnings?: string[];
+}
+
 export interface VideoProject {
   id: string;
   title: string;
@@ -169,6 +201,9 @@ export interface VideoProject {
   planSource?: PlanSource;
   generatedWithModel?: string;
   previousPlanSnapshot?: PreviousPlanSnapshot;
+  undoSnapshots?: UndoSnapshot[];
+  chatHistory?: ChatMessage[];
+  thumbnailDataUrl?: string;
   referenceStyle?: ReferenceStyleProfile;
   voiceMode?: VoiceMode;
   voiceName?: string;
@@ -185,9 +220,30 @@ export type GenerationStage =
   | 'sending'
   | 'receiving'
   | 'checking'
+  | 'voice'
   | 'ready'
   | 'error'
   | 'canceled';
+
+export type AttemptCategory =
+  | 'quota_zero'
+  | 'rate_limit'
+  | 'not_found'
+  | 'auth'
+  | 'server'
+  | 'timeout'
+  | 'offline'
+  | 'bad_request'
+  | 'empty'
+  | 'schema';
+
+export interface ModelAttemptDetail {
+  modelId: string;
+  httpStatus: number | null;
+  googleStatus?: string;
+  message: string;
+  category: AttemptCategory;
+}
 
 export interface GenerationProgressState {
   stage: GenerationStage;
@@ -196,6 +252,9 @@ export interface GenerationProgressState {
   message?: string;
   sectionIndex?: number;
   totalSections?: number;
+  voiceCompleted?: number;
+  voiceTotal?: number;
+  attempts?: ModelAttemptDetail[];
 }
 
 export interface TtsProgressState {
@@ -218,16 +277,29 @@ export interface ScriptFitAssessment {
   status: 'ok' | 'too_short' | 'too_long';
   wordCount: number;
   targetSeconds: number;
-  recommendedLength: VideoLength;
+  recommendedLength: VideoLengthConfig;
   message: string;
 }
 
 export type ModelAvailabilityMap = Record<string, boolean>;
 
+export interface DefaultProjectPreferences {
+  voice: boolean;
+  soundEffects: boolean;
+  subtitles: boolean;
+  smartText: boolean;
+  aspectRatio: AspectRatio;
+  resolution: Resolution;
+  style: VideoStyle;
+}
+
 export interface AppSettingsRecord {
   id: 'preferences';
+  textModelMode?: 'auto' | 'specific';
   selectedTextModel: string;
   selectedVoiceModel: string;
+  defaultVoiceName?: string;
+  defaultOptions?: DefaultProjectPreferences;
   modelAvailability: ModelAvailabilityMap | null;
   lastKeyTestAt: number | null;
   lastKeyModelCount: number | null;

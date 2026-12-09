@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { Clapperboard, Home, Plus, Settings } from 'lucide-react';
 import {
   createDefaultAppSettings,
   createDefaultProjectOptions,
@@ -10,11 +9,14 @@ import {
   deriveProjectTitle,
   getAppSettings,
   listProjects,
+  restoreProjectRecord,
   saveAppSettings,
   saveProject,
 } from '@/lib/db';
 import { createDefaultSamplePlan } from '@/lib/scene-plan';
+import { DEFAULT_TTS_VOICE_ID } from '@/lib/models';
 import { STRINGS } from '@/lib/strings';
+import { renderPlanThumbnailDataUrl } from '@/lib/thumbnail';
 import type {
   AppScreen,
   AppSettingsRecord,
@@ -22,12 +24,16 @@ import type {
   ReferenceStyleProfile,
   ScenePlan,
   VideoProject,
+  VoiceMode,
 } from '@/lib/types';
+import BottomSheetModal from './BottomSheetModal';
+import HistoryDrawer from './HistoryDrawer';
 import HomeView from './HomeView';
 import SettingsView from './SettingsView';
-import StudioView from './StudioView';
+import TopBar from './TopBar';
+import WorkspaceView from './WorkspaceView';
 
-function generateProjectId(): string {
+export function generateProjectId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
@@ -36,6 +42,9 @@ function generateProjectId(): string {
 
 export default function AppShell() {
   const [screen, setScreen] = useState<AppScreen>('home');
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
   const [scriptDraft, setScriptDraft] = useState('');
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [draftOptions, setDraftOptions] = useState<ProjectOptions>(() =>
@@ -47,12 +56,18 @@ export default function AppShell() {
   const [draftReferenceStyle, setDraftReferenceStyle] = useState<
     ReferenceStyleProfile | undefined
   >(undefined);
+  const [draftVoiceMode, setDraftVoiceMode] = useState<VoiceMode>('ai');
+  const [draftVoiceName, setDraftVoiceName] = useState<string>(
+    DEFAULT_TTS_VOICE_ID
+  );
 
   const [projects, setProjects] = useState<VideoProject[]>([]);
   const projectsRef = useRef<VideoProject[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
-  const [justCreatedNotice, setJustCreatedNotice] = useState(false);
+  const [pendingAutoGenerateId, setPendingAutoGenerateId] = useState<
+    string | null
+  >(null);
 
   const [settings, setSettings] = useState<AppSettingsRecord>(() =>
     createDefaultAppSettings()
@@ -63,6 +78,15 @@ export default function AppShell() {
   }, [projects]);
 
   useEffect(() => {
+    if (typeof navigator !== 'undefined') {
+      const nav = navigator as Navigator & { deviceMemory?: number };
+      if (typeof nav.deviceMemory === 'number' && nav.deviceMemory <= 3) {
+        document.documentElement.dataset.lowMem = 'true';
+      }
+    }
+  }, []);
+
+  useEffect(() => {
     let mounted = true;
 
     Promise.all([listProjects(), getAppSettings()])
@@ -71,6 +95,12 @@ export default function AppShell() {
         projectsRef.current = loadedProjects;
         setProjects(loadedProjects);
         setSettings(loadedSettings);
+        if (loadedSettings.defaultOptions) {
+          setDraftOptions(createDefaultProjectOptions(loadedSettings.defaultOptions));
+        }
+        if (loadedSettings.defaultVoiceName) {
+          setDraftVoiceName(loadedSettings.defaultVoiceName);
+        }
         if (loadedProjects.length > 0) {
           setActiveProjectId(loadedProjects[0].id);
         }
@@ -189,12 +219,14 @@ export default function AppShell() {
     [editingProjectId]
   );
 
-  const handleSaveGeneratedProject = useCallback(
+  const handleLaunchWorkspace = useCallback(
     async (payload: {
       script: string;
       options: ProjectOptions;
-      plan: ScenePlan;
-      modelUsed: string;
+      referenceStyle?: ReferenceStyleProfile;
+      voiceMode: VoiceMode;
+      voiceName: string;
+      autoGenerate: boolean;
     }) => {
       const trimmed = payload.script.trim();
       if (!trimmed) return;
@@ -204,115 +236,46 @@ export default function AppShell() {
         ? projectsRef.current.find((item) => item.id === editingProjectId)
         : undefined;
 
-      const previousSnapshot =
-        existing?.scenePlan && existing.planSource === 'generated'
-          ? {
-              scenePlan: existing.scenePlan,
-              planSource: existing.planSource,
-              generatedWithModel: existing.generatedWithModel,
-              targetLength: existing.options.length,
-            }
-          : existing?.previousPlanSnapshot;
-
-      const activeStyleProfile = existing
-        ? (existing.referenceStyle ?? payload.plan.styleProfile)
-        : (draftReferenceStyle ?? payload.plan.styleProfile);
-
-      const finalPlan: ScenePlan = activeStyleProfile
-        ? { ...payload.plan, styleProfile: activeStyleProfile }
-        : payload.plan;
-
-      const projectToSave: VideoProject = existing
-        ? {
-            ...existing,
-            title: deriveProjectTitle(trimmed),
-            script: trimmed,
-            options: { ...payload.options },
-            referenceStyle: activeStyleProfile,
-            scenePlan: finalPlan,
-            planSource: 'generated',
-            generatedWithModel: payload.modelUsed,
-            previousPlanSnapshot: previousSnapshot,
-            updatedAt: now,
-          }
-        : {
-            id: generateProjectId(),
-            title: deriveProjectTitle(trimmed),
-            script: trimmed,
-            options: { ...payload.options },
-            referenceStyle: activeStyleProfile,
-            scenePlan: finalPlan,
-            planSource: 'generated',
-            generatedWithModel: payload.modelUsed,
-            createdAt: now,
-            updatedAt: now,
-          };
-
-      try {
-        await saveProject(projectToSave);
-      } catch {
-        // Proceed to Studio even if storage quota is constrained
-      }
-
-      const filtered = projectsRef.current.filter(
-        (item) => item.id !== projectToSave.id
-      );
-      const nextList = [projectToSave, ...filtered];
-      projectsRef.current = nextList;
-      setProjects(nextList);
-      setActiveProjectId(projectToSave.id);
-      setEditingProjectId(null);
-      if (!existing) {
-        setDraftReferenceStyle(undefined);
-      }
-      setJustCreatedNotice(true);
-      setScreen('studio');
-    },
-    [editingProjectId, draftReferenceStyle]
-  );
-
-  const handleSaveDraftWithSample = useCallback(
-    async (scriptText: string, optionsSnapshot: ProjectOptions) => {
-      const trimmed = scriptText.trim();
-      if (!trimmed) return;
-
-      const now = Date.now();
-      const existing = editingProjectId
-        ? projectsRef.current.find((item) => item.id === editingProjectId)
-        : undefined;
-
-      const activeStyleProfile = existing
-        ? existing.referenceStyle
-        : draftReferenceStyle;
+      const activeStyleProfile = payload.referenceStyle ?? existing?.referenceStyle;
       const baseSample =
         existing?.scenePlan ??
         createDefaultSamplePlan(
-          optionsSnapshot.aspectRatio,
-          optionsSnapshot.style
+          payload.options.aspectRatio,
+          payload.options.style
         );
-      const sampleWithStyle: ScenePlan = activeStyleProfile
+      const initialPlan: ScenePlan = activeStyleProfile
         ? { ...baseSample, styleProfile: activeStyleProfile }
         : baseSample;
+
+      const thumbnailDataUrl =
+        renderPlanThumbnailDataUrl(initialPlan, payload.options.smartText) ??
+        existing?.thumbnailDataUrl;
 
       const projectToSave: VideoProject = existing
         ? {
             ...existing,
             title: deriveProjectTitle(trimmed),
             script: trimmed,
-            options: { ...optionsSnapshot },
+            options: { ...payload.options },
             referenceStyle: activeStyleProfile,
-            scenePlan: sampleWithStyle,
+            voiceMode: payload.voiceMode,
+            voiceName: payload.voiceName,
+            scenePlan: initialPlan,
             planSource: existing.planSource ?? 'sample',
+            thumbnailDataUrl,
             updatedAt: now,
           }
         : {
             id: generateProjectId(),
             title: deriveProjectTitle(trimmed),
             script: trimmed,
-            options: { ...optionsSnapshot },
+            options: { ...payload.options },
             referenceStyle: activeStyleProfile,
-            scenePlan: sampleWithStyle,
+            voiceMode: payload.voiceMode,
+            voiceName: payload.voiceName,
+            scenePlan: initialPlan,
             planSource: 'sample',
+            thumbnailDataUrl,
             createdAt: now,
             updatedAt: now,
           };
@@ -320,7 +283,7 @@ export default function AppShell() {
       try {
         await saveProject(projectToSave);
       } catch {
-        // Proceed to Studio even if storage quota is constrained
+        // Proceed even if storage quota is constrained
       }
 
       const filtered = projectsRef.current.filter(
@@ -334,16 +297,17 @@ export default function AppShell() {
       if (!existing) {
         setDraftReferenceStyle(undefined);
       }
-      setJustCreatedNotice(false);
-      setScreen('studio');
+      setPendingAutoGenerateId(payload.autoGenerate ? projectToSave.id : null);
+      setScreen('workspace');
     },
-    [editingProjectId, draftReferenceStyle]
+    [editingProjectId]
   );
 
   const handleOpenProject = useCallback((project: VideoProject) => {
     setActiveProjectId(project.id);
-    setJustCreatedNotice(false);
-    setScreen('studio');
+    setPendingAutoGenerateId(null);
+    setHistoryOpen(false);
+    setScreen('workspace');
   }, []);
 
   const handleDeleteProject = useCallback(
@@ -367,6 +331,78 @@ export default function AppShell() {
       }
     },
     [activeProjectId, editingProjectId]
+  );
+
+  const handleRestoreDeletedProject = useCallback(
+    async (project: VideoProject) => {
+      try {
+        await restoreProjectRecord(project);
+      } catch {
+        // Ignore IDB error
+      }
+      const filtered = projectsRef.current.filter((p) => p.id !== project.id);
+      const nextList = [project, ...filtered].sort(
+        (a, b) => b.updatedAt - a.updatedAt
+      );
+      projectsRef.current = nextList;
+      setProjects(nextList);
+    },
+    []
+  );
+
+  const handleRenameProject = useCallback(
+    async (projectId: string, nextTitle: string) => {
+      const trimmed = nextTitle.trim();
+      if (!trimmed) return;
+      const target = projectsRef.current.find((p) => p.id === projectId);
+      if (!target) return;
+
+      const updated: VideoProject = {
+        ...target,
+        title: trimmed,
+        updatedAt: Date.now(),
+      };
+      const nextList = projectsRef.current
+        .map((p) => (p.id === updated.id ? updated : p))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      projectsRef.current = nextList;
+      setProjects(nextList);
+
+      try {
+        await saveProject(updated);
+      } catch {
+        // keep UI responsive
+      }
+    },
+    []
+  );
+
+  const handleDuplicateProject = useCallback(
+    async (project: VideoProject) => {
+      const now = Date.now();
+      const copy: VideoProject = {
+        ...project,
+        id: generateProjectId(),
+        title: `${project.title} ${STRINGS.history.copySuffix}`,
+        chatHistory: undefined,
+        undoSnapshots: undefined,
+        ownVoiceClipId: undefined,
+        ownVoiceDurationSec: undefined,
+        ownVoiceTranscript: undefined,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const nextList = [copy, ...projectsRef.current];
+      projectsRef.current = nextList;
+      setProjects(nextList);
+
+      try {
+        await saveProject(copy);
+      } catch {
+        // keep UI responsive
+      }
+    },
+    []
   );
 
   const handleAtomicProjectUpdate = useCallback(
@@ -429,27 +465,17 @@ export default function AppShell() {
       await handleAtomicProjectUpdate((current) => ({
         ...current,
         scenePlan: nextPlan,
+        thumbnailDataUrl:
+          renderPlanThumbnailDataUrl(nextPlan, current.options.smartText) ??
+          current.thumbnailDataUrl,
       }));
     },
     [activeProjectId, handleAtomicProjectUpdate]
   );
 
-  const handleStartNewScript = useCallback(() => {
-    setEditingProjectId(null);
-    setScriptDraft('');
-    setDraftReferenceStyle(undefined);
-    setJustCreatedNotice(false);
+  const handleGoHome = useCallback(() => {
     setScreen('home');
   }, []);
-
-  const handleEditCurrentInHome = useCallback(() => {
-    if (activeProject) {
-      setEditingProjectId(activeProject.id);
-      setScriptDraft(activeProject.script);
-    }
-    setJustCreatedNotice(false);
-    setScreen('home');
-  }, [activeProject]);
 
   const handleUpdateSettings = useCallback(
     async (nextSettings: AppSettingsRecord) => {
@@ -480,81 +506,24 @@ export default function AppShell() {
     }
   }, []);
 
-  const navItems: readonly {
-    id: AppScreen;
-    label: string;
-    Icon: typeof Home;
-  }[] = [
-    { id: 'home', label: STRINGS.nav.home, Icon: Home },
-    { id: 'studio', label: STRINGS.nav.studio, Icon: Clapperboard },
-    { id: 'settings', label: STRINGS.nav.settings, Icon: Settings },
-  ];
-
   return (
     <MotionConfig reducedMotion="user">
-      <div className="flex min-h-dvh flex-col bg-[#0C0E14] text-[#F3F4F8]">
-        {/* Top Bar: 3-zone contract on desktop; compact non-sticky bar on mobile */}
-        <header className="relative z-30 border-b border-white/[0.07] bg-[#0C0E14]/95 md:sticky md:top-0 md:backdrop-blur-md">
-          <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6 md:h-16">
-            {/* Zone 1: Brand wordmark (single text element) */}
-            <button
-              type="button"
-              onClick={() => setScreen('home')}
-              className="font-display text-lg font-bold tracking-tight text-[#F3F4F8] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#6D6AF6]"
-            >
-              {STRINGS.brand.name}
-            </button>
+      <div className="relative flex min-h-dvh flex-col bg-[var(--bg-base)] text-[var(--text-primary)]">
+        <div
+          aria-hidden="true"
+          className="jexra-noise-overlay pointer-events-none fixed inset-0 z-0"
+        />
 
-            {/* Zone 2: Desktop single-line nav links */}
-            <nav
-              aria-label="প্রধান নেভিগেশন"
-              className="hidden items-center gap-7 md:flex"
-            >
-              {navItems.map(({ id, label }) => {
-                const active = screen === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => {
-                      if (id !== 'studio') setJustCreatedNotice(false);
-                      setScreen(id);
-                    }}
-                    aria-current={active ? 'page' : undefined}
-                    className={`relative flex min-h-[44px] items-center text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#6D6AF6] ${
-                      active
-                        ? 'text-white'
-                        : 'text-[#A1A7B8] hover:text-[#F3F4F8]'
-                    }`}
-                  >
-                    <span>{label}</span>
-                    {active ? (
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#6D6AF6]"
-                      />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </nav>
+        {screen === 'home' ? (
+          <TopBar
+            onBrandClick={handleGoHome}
+            onOpenHistory={() => setHistoryOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            projectCount={projects.length}
+          />
+        ) : null}
 
-            {/* Zone 3: Single primary action */}
-            <div className="flex items-center shrink-0">
-              <button
-                type="button"
-                onClick={handleStartNewScript}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#141721] px-3.5 text-xs font-medium text-[#E2E5EE] transition-colors duration-150 hover:bg-[#1B1F2C] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap shrink-0 sm:px-4 sm:text-sm"
-              >
-                <Plus className="h-4 w-4 text-[#8A87FA]" aria-hidden="true" />
-                <span>{STRINGS.nav.newScript}</span>
-              </button>
-            </div>
-          </div>
-        </header>
-
-        {/* Main Content */}
-        <main className="flex-1 pb-20 md:pb-10">
+        <main className="relative z-10 flex-1">
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={screen}
@@ -571,76 +540,66 @@ export default function AppShell() {
                   onOptionsChange={handleHomeOptionsChange}
                   referenceStyle={homeReferenceStyle}
                   onReferenceStyleChange={handleHomeReferenceStyleChange}
+                  voiceMode={draftVoiceMode}
+                  onVoiceModeChange={setDraftVoiceMode}
+                  voiceName={draftVoiceName}
+                  onVoiceNameChange={setDraftVoiceName}
                   settings={settings}
-                  onSaveGeneratedProject={handleSaveGeneratedProject}
-                  onSaveDraftWithSample={handleSaveDraftWithSample}
-                  projects={projects}
-                  projectsLoaded={projectsLoaded}
-                  onOpenProject={handleOpenProject}
-                  onDeleteProject={handleDeleteProject}
-                  onImportedBackup={handleRefreshProjectsFromBackup}
-                  onOpenSettings={() => setScreen('settings')}
+                  onUpdateSettings={handleUpdateSettings}
+                  onLaunchWorkspace={handleLaunchWorkspace}
+                  onOpenSettings={() => setSettingsOpen(true)}
                 />
-              ) : null}
-
-              {screen === 'studio' ? (
-                <StudioView
+              ) : (
+                <WorkspaceView
                   project={activeProject}
                   settings={settings}
                   draftOptions={draftOptions}
                   draftScenePlan={draftScenePlan}
                   draftReferenceStyle={draftReferenceStyle}
                   onDraftReferenceStyleChange={setDraftReferenceStyle}
-                  justCreatedNotice={justCreatedNotice}
+                  autoGenerateOnMount={
+                    Boolean(activeProject) &&
+                    activeProject?.id === pendingAutoGenerateId
+                  }
+                  onAutoGenerateConsumed={() => setPendingAutoGenerateId(null)}
                   onOptionsChange={handleStudioOptionsChange}
                   onScenePlanChange={handleStudioScenePlanChange}
                   onUpdateProject={handleAtomicProjectUpdate}
-                  onGoHome={handleEditCurrentInHome}
-                  onOpenSettings={() => setScreen('settings')}
+                  onGoHome={handleGoHome}
+                  onOpenHistory={() => setHistoryOpen(true)}
+                  onOpenSettings={() => setSettingsOpen(true)}
                 />
-              ) : null}
-
-              {screen === 'settings' ? (
-                <SettingsView
-                  settings={settings}
-                  onUpdateSettings={handleUpdateSettings}
-                  onImportedBackup={handleRefreshProjectsFromBackup}
-                />
-              ) : null}
+              )}
             </motion.div>
           </AnimatePresence>
         </main>
 
-        {/* Mobile Fixed Bottom Navigation Bar (<= 60px, well within 15% mobile sticky cap) */}
-        <nav
-          aria-label="মোবাইল নেভিগেশন"
-          className="fixed inset-x-0 bottom-0 z-40 border-t border-white/[0.08] bg-[#0C0E14]/95 backdrop-blur-md md:hidden"
+        <HistoryDrawer
+          open={historyOpen}
+          projects={projects}
+          activeProjectId={activeProjectId}
+          projectsLoaded={projectsLoaded}
+          onClose={() => setHistoryOpen(false)}
+          onOpenProject={handleOpenProject}
+          onRenameProject={handleRenameProject}
+          onDuplicateProject={handleDuplicateProject}
+          onDeleteProject={handleDeleteProject}
+          onRestoreProject={handleRestoreDeletedProject}
+        />
+
+        {/* Settings Sheet */}
+        <BottomSheetModal
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          title={STRINGS.settings.heading}
+          size="lg"
         >
-          <div className="grid h-[60px] grid-cols-3 items-center px-2">
-            {navItems.map(({ id, label, Icon }) => {
-              const active = screen === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => {
-                    if (id !== 'studio') setJustCreatedNotice(false);
-                    setScreen(id);
-                  }}
-                  aria-current={active ? 'page' : undefined}
-                  className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#6D6AF6] ${
-                    active ? 'text-[#8A87FA]' : 'text-[#A1A7B8] hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
-                  <span className="text-[11px] font-medium leading-tight whitespace-nowrap">
-                    {label}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </nav>
+          <SettingsView
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            onImportedBackup={handleRefreshProjectsFromBackup}
+          />
+        </BottomSheetModal>
       </div>
     </MotionConfig>
   );

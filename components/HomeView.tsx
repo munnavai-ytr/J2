@@ -1,43 +1,56 @@
 'use client';
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRight,
+  Captions,
+  Check,
+  ChevronDown,
   Clock,
   Eraser,
-  Film,
-  HelpCircle,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
+  Mic,
   Palette,
+  RectangleHorizontal,
+  RectangleVertical,
   Sparkles,
-  Trash2,
-  Upload,
+  Square,
+  Volume2,
   X,
 } from 'lucide-react';
-import { loadDecryptedApiKey } from '@/lib/crypto';
 import {
-  formatRelativeTimeBn,
-  importProjectsBackupBundle,
-} from '@/lib/db';
-import { generateScenePlanWithGemini } from '@/lib/gemini-scene-generator';
-import { assessScriptLengthFit } from '@/lib/scene-plan';
+  isWebCryptoAvailable,
+  loadDecryptedApiKey,
+  saveEncryptedApiKey,
+} from '@/lib/crypto';
+import { testGeminiApiKey } from '@/lib/gemini-key';
+import { testGeminiVoice } from '@/lib/gemini-tts';
+import { TEXT_MODELS, TTS_VOICES } from '@/lib/models';
+import {
+  MAX_VIDEO_SECONDS,
+  MIN_VIDEO_SECONDS,
+  assessScriptLengthFit,
+  clampVideoSeconds,
+  estimateAutoVideoSeconds,
+  formatLengthBadge,
+} from '@/lib/scene-plan';
 import { STRINGS } from '@/lib/strings';
 import type {
   AppSettingsRecord,
   AspectRatio,
-  GenerationProgressState,
+  KeyTestStatus,
   ProjectOptions,
   ReferenceStyleProfile,
-  ScenePlan,
+  Resolution,
   ScriptFitAssessment,
-  VideoLength,
-  VideoProject,
+  VideoLengthConfig,
   VideoStyle,
+  VoiceMode,
 } from '@/lib/types';
-import ConfirmDialog from './ConfirmDialog';
-import GenerationStatusCard from './GenerationStatusCard';
+import BottomSheetModal from './BottomSheetModal';
 import ReferenceStyleModal from './ReferenceStyleModal';
 
 interface HomeViewProps {
@@ -49,61 +62,42 @@ interface HomeViewProps {
   onReferenceStyleChange: (
     nextStyle: ReferenceStyleProfile | undefined
   ) => Promise<void>;
+  voiceMode: VoiceMode;
+  onVoiceModeChange: (mode: VoiceMode) => void;
+  voiceName: string;
+  onVoiceNameChange: (name: string) => void;
   settings: AppSettingsRecord;
-  onSaveGeneratedProject: (payload: {
+  onUpdateSettings: (nextSettings: AppSettingsRecord) => Promise<void>;
+  onLaunchWorkspace: (payload: {
     script: string;
     options: ProjectOptions;
-    plan: ScenePlan;
-    modelUsed: string;
+    referenceStyle?: ReferenceStyleProfile;
+    voiceMode: VoiceMode;
+    voiceName: string;
+    autoGenerate: boolean;
   }) => Promise<void>;
-  onSaveDraftWithSample: (
-    scriptText: string,
-    optionsSnapshot: ProjectOptions
-  ) => Promise<void>;
-  projects: VideoProject[];
-  projectsLoaded: boolean;
-  onOpenProject: (project: VideoProject) => void;
-  onDeleteProject: (projectId: string) => Promise<void>;
-  onImportedBackup: () => Promise<void>;
   onOpenSettings: () => void;
 }
 
-const GUIDE_DISMISSED_KEY = 'jexra_guide_dismissed';
-const GUIDE_CHANGE_EVENT = 'jexra-guide-change';
-
-function subscribeGuideDismissed(callback: () => void): () => void {
-  if (typeof window === 'undefined') return () => {};
-  const handler = () => callback();
-  window.addEventListener('storage', handler);
-  window.addEventListener(GUIDE_CHANGE_EVENT, handler);
-  return () => {
-    window.removeEventListener('storage', handler);
-    window.removeEventListener(GUIDE_CHANGE_EVENT, handler);
-  };
-}
-
-function getGuideDismissedSnapshot(): boolean {
-  if (typeof window === 'undefined') return true;
-  try {
-    return window.localStorage.getItem(GUIDE_DISMISSED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-const ASPECT_CHOICES: readonly AspectRatio[] = ['9:16', '16:9', '1:1'];
-const LENGTH_CHOICES: readonly { value: VideoLength; label: string }[] = [
-  { value: '15s', label: '15s' },
-  { value: '30s', label: '30s' },
-  { value: '60s', label: '60s' },
-  { value: '180s', label: STRINGS.options.lengthThreeMin },
+const RATIO_OPTIONS: readonly {
+  value: AspectRatio;
+  label: string;
+  Icon: typeof RectangleVertical;
+}[] = [
+  { value: '9:16', label: '9:16', Icon: RectangleVertical },
+  { value: '16:9', label: '16:9', Icon: RectangleHorizontal },
+  { value: '1:1', label: '1:1', Icon: Square },
 ];
+
 const STYLE_CHOICES: readonly VideoStyle[] = [
   'Minimal',
   'Bold',
   'Cinematic',
   'Explainer',
 ];
+
+const RESOLUTION_CHOICES: readonly Resolution[] = ['720p', '1080p'];
+const QUICK_DURATION_PRESETS = [15, 30, 60, 120, 180] as const;
 
 export default function HomeView({
   script,
@@ -112,106 +106,117 @@ export default function HomeView({
   onOptionsChange,
   referenceStyle,
   onReferenceStyleChange,
+  voiceMode,
+  onVoiceModeChange,
+  voiceName,
+  onVoiceNameChange,
   settings,
-  onSaveGeneratedProject,
-  onSaveDraftWithSample,
-  projects,
-  projectsLoaded,
-  onOpenProject,
-  onDeleteProject,
-  onImportedBackup,
+  onUpdateSettings,
+  onLaunchWorkspace,
   onOpenSettings,
 }: HomeViewProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const backupInputRef = useRef<HTMLInputElement | null>(null);
-  const isSubmittingRef = useRef(false);
-
-  const guideDismissed = useSyncExternalStore(
-    subscribeGuideDismissed,
-    getGuideDismissedSnapshot,
-    () => true
-  );
+  const voicePreviewAbortRef = useRef<AbortController | null>(null);
+  const voicePreviewCtxRef = useRef<AudioContext | null>(null);
+  const voicePreviewSrcRef = useRef<AudioBufferSourceNode | null>(null);
 
   const [emptyHint, setEmptyHint] = useState(false);
-  const [missingKeyBanner, setMissingKeyBanner] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  // Sheet states
+  const [lengthSheetOpen, setLengthSheetOpen] = useState(false);
+  const [ratioSheetOpen, setRatioSheetOpen] = useState(false);
+  const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
+  const [refStyleModalOpen, setRefStyleModalOpen] = useState(false);
+
+  // Inline API key gate sheet
+  const [apiKeySheetOpen, setApiKeySheetOpen] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [keyTestStatus, setKeyTestStatus] = useState<KeyTestStatus>({
+    state: 'idle',
+  });
+  const [savingKey, setSavingKey] = useState(false);
+
+  // Length mismatch choice sheet
   const [lengthMismatch, setLengthMismatch] =
     useState<ScriptFitAssessment | null>(null);
-  const [progress, setProgress] = useState<GenerationProgressState>({
-    stage: 'idle',
-    activeModel: null,
-    isRepair: false,
-  });
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
-  const [refStyleModalOpen, setRefStyleModalOpen] = useState(false);
-  const [importBusy, setImportBusy] = useState(false);
-  const [importFeedback, setImportFeedback] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
+  const [launching, setLaunching] = useState(false);
+
+  // Voice test state inside Voice sheet
+  const [testingVoiceId, setTestingVoiceId] = useState<string | null>(null);
+  const [voiceTestError, setVoiceTestError] = useState<string | null>(null);
 
   useEffect(() => {
     return () => {
-      abortControllerRef.current?.abort();
+      voicePreviewAbortRef.current?.abort();
+      try {
+        voicePreviewSrcRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      if (
+        voicePreviewCtxRef.current &&
+        voicePreviewCtxRef.current.state !== 'closed'
+      ) {
+        voicePreviewCtxRef.current.close().catch(() => {});
+      }
     };
   }, []);
 
   const trimmedScript = script.trim();
   const charCount = script.length;
-  const wordCount = trimmedScript
-    ? trimmedScript.split(/\s+/).filter(Boolean).length
-    : 0;
-  const lineCount =
-    trimmedScript.length === 0
-      ? 0
-      : script.split('\n').filter((line) => line.trim().length > 0).length;
+  const autoEstimatedSec = estimateAutoVideoSeconds(trimmedScript);
+  const currentRatioOption =
+    RATIO_OPTIONS.find((item) => item.value === options.aspectRatio) ??
+    RATIO_OPTIONS[0];
+  const CurrentRatioIcon = currentRatioOption.Icon;
 
-  const runGeminiGeneration = async (
-    apiKey: string,
-    effectiveOptions: ProjectOptions
+  const updateOptionsAndDefaults = async (nextOptions: ProjectOptions) => {
+    await onOptionsChange(nextOptions);
+    await onUpdateSettings({
+      ...settings,
+      defaultOptions: {
+        voice: nextOptions.voice,
+        soundEffects: nextOptions.soundEffects,
+        subtitles: nextOptions.subtitles,
+        smartText: nextOptions.smartText,
+        aspectRatio: nextOptions.aspectRatio,
+        resolution: nextOptions.resolution,
+        style: nextOptions.style,
+      },
+    });
+  };
+
+  const toggleFeature = (
+    field: 'voice' | 'soundEffects' | 'subtitles' | 'smartText'
   ) => {
-    if (isSubmittingRef.current) return;
-    isSubmittingRef.current = true;
-    setIsGenerating(true);
-    setMissingKeyBanner(false);
-    setLengthMismatch(null);
+    void updateOptionsAndDefaults({
+      ...options,
+      [field]: !options[field],
+    });
+  };
 
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
+  const launchIntoWorkspace = async (effectiveOptions: ProjectOptions) => {
+    if (launching) return;
+    setLaunching(true);
     try {
-      const result = await generateScenePlanWithGemini({
-        apiKey,
-        selectedTextModel: settings.selectedTextModel,
-        modelAvailability: settings.modelAvailability,
+      await onLaunchWorkspace({
         script: trimmedScript,
-        style: effectiveOptions.style,
-        styleProfile: referenceStyle,
-        aspect: effectiveOptions.aspectRatio,
-        length: effectiveOptions.length,
-        smartText: effectiveOptions.smartText,
-        onProgress: setProgress,
-        signal: controller.signal,
+        options: effectiveOptions,
+        referenceStyle,
+        voiceMode,
+        voiceName,
+        autoGenerate: true,
       });
-
-      if (result.ok) {
-        await onSaveGeneratedProject({
-          script: trimmedScript,
-          options: effectiveOptions,
-          plan: result.plan,
-          modelUsed: result.modelUsed,
-        });
-      }
     } finally {
-      abortControllerRef.current = null;
-      isSubmittingRef.current = false;
-      setIsGenerating(false);
+      setLaunching(false);
     }
   };
 
-  const handleCreateClick = async () => {
-    if (isSubmittingRef.current || isGenerating) return;
+  const handleGenerateClick = async () => {
+    if (launching) return;
 
     if (!trimmedScript) {
       setEmptyHint(true);
@@ -220,347 +225,445 @@ export default function HomeView({
     }
 
     setEmptyHint(false);
-    setProgress({ stage: 'idle', activeModel: null, isRepair: false });
 
-    const apiKey = await loadDecryptedApiKey().catch(() => null);
-    if (!apiKey) {
-      setMissingKeyBanner(true);
-      setLengthMismatch(null);
+    const savedKey = await loadDecryptedApiKey().catch(() => null);
+    if (!savedKey) {
+      setKeyError(null);
+      setKeyTestStatus({ state: 'idle' });
+      setApiKeySheetOpen(true);
       return;
     }
 
-    setMissingKeyBanner(false);
-
-    const fit = assessScriptLengthFit(trimmedScript, options.length);
-    if (fit.status !== 'ok') {
-      setLengthMismatch(fit);
-      return;
+    if (options.length.mode === 'custom') {
+      const fit = assessScriptLengthFit(trimmedScript, options.length);
+      if (fit.status !== 'ok') {
+        setLengthMismatch(fit);
+        return;
+      }
     }
 
-    await runGeminiGeneration(apiKey, options);
+    await launchIntoWorkspace(options);
   };
 
-  const handleProceedWithLength = async (chosenLength: VideoLength) => {
-    if (isSubmittingRef.current || isGenerating) return;
-    const apiKey = await loadDecryptedApiKey().catch(() => null);
-    if (!apiKey) {
-      setLengthMismatch(null);
-      setMissingKeyBanner(true);
-      return;
-    }
-
-    const updatedOptions: ProjectOptions =
-      chosenLength === options.length
-        ? options
-        : { ...options, length: chosenLength };
-
-    if (chosenLength !== options.length) {
-      await onOptionsChange(updatedOptions);
-    }
-
-    await runGeminiGeneration(apiKey, updatedOptions);
-  };
-
-  const handleCancelGeneration = () => {
-    abortControllerRef.current?.abort();
-  };
-
-  const handleSelectExample = (exampleScript: string) => {
-    onScriptChange(exampleScript);
-    setEmptyHint(false);
+  const handleProceedLengthChoice = async (chosen: VideoLengthConfig) => {
     setLengthMismatch(null);
-    setMissingKeyBanner(false);
-    textareaRef.current?.focus();
+    const same =
+      chosen.mode === options.length.mode &&
+      chosen.seconds === options.length.seconds;
+    const nextOptions = same ? options : { ...options, length: chosen };
+    if (!same) {
+      await onOptionsChange(nextOptions);
+    }
+    await launchIntoWorkspace(nextOptions);
   };
 
-  const handleConfirmDelete = async () => {
-    if (!pendingDeleteId) return;
-    const idToDelete = pendingDeleteId;
-    setPendingDeleteId(null);
-    await onDeleteProject(idToDelete);
-  };
-
-  const handleDismissGuide = () => {
-    try {
-      window.localStorage.setItem(GUIDE_DISMISSED_KEY, '1');
-      window.dispatchEvent(new Event(GUIDE_CHANGE_EVENT));
-    } catch {
-      // ignore storage failure
+  const handleTestKeyInSheet = async () => {
+    setKeyError(null);
+    const trimmed = apiKeyInput.trim();
+    if (!trimmed) {
+      setKeyError(STRINGS.settings.keyEmptyError);
+      return;
+    }
+    setKeyTestStatus({ state: 'testing' });
+    const res = await testGeminiApiKey(trimmed);
+    setKeyTestStatus(res.status);
+    if (res.status.state === 'valid' && res.availability) {
+      await onUpdateSettings({
+        ...settings,
+        modelAvailability: res.availability,
+        lastKeyTestAt: res.status.testedAt,
+        lastKeyModelCount: res.status.modelCount,
+      });
     }
   };
 
-  const handleQuickImportBackup = async (
-    event: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file || importBusy) return;
+  const handleSaveKeyAndContinue = async () => {
+    setKeyError(null);
+    const trimmed = apiKeyInput.trim();
+    if (!trimmed) {
+      setKeyError(STRINGS.settings.keyEmptyError);
+      return;
+    }
+    if (!isWebCryptoAvailable()) {
+      setKeyError(STRINGS.settings.encryptionUnavailable);
+      return;
+    }
 
-    setImportBusy(true);
-    setImportFeedback(null);
+    setSavingKey(true);
     try {
-      const text = await file.text();
-      const parsed: unknown = JSON.parse(text);
-      const res = await importProjectsBackupBundle(parsed);
-      await onImportedBackup();
-      setImportFeedback({
-        type: 'success',
-        text: `${STRINGS.settings.backupImportSuccessPrefix} ${res.importedProjects}টি প্রজেক্ট`,
-      });
+      await saveEncryptedApiKey(trimmed);
+      setApiKeySheetOpen(false);
+      if (options.length.mode === 'custom') {
+        const fit = assessScriptLengthFit(trimmedScript, options.length);
+        if (fit.status !== 'ok') {
+          setLengthMismatch(fit);
+          return;
+        }
+      }
+      await launchIntoWorkspace(options);
     } catch {
-      setImportFeedback({
-        type: 'error',
-        text: STRINGS.settings.backupImportInvalid,
-      });
+      setKeyError(STRINGS.settings.encryptionUnavailable);
     } finally {
-      setImportBusy(false);
+      setSavingKey(false);
     }
   };
+
+  const handleTestVoiceSample = async (targetVoiceId: string) => {
+    setVoiceTestError(null);
+    if (testingVoiceId) {
+      voicePreviewAbortRef.current?.abort();
+      try {
+        voicePreviewSrcRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setTestingVoiceId(null);
+      return;
+    }
+
+    const key = await loadDecryptedApiKey().catch(() => null);
+    if (!key) {
+      setVoiceTestError(STRINGS.audio.ttsMissingKeyError);
+      return;
+    }
+
+    setTestingVoiceId(targetVoiceId);
+    const controller = new AbortController();
+    voicePreviewAbortRef.current = controller;
+
+    try {
+      const res = await testGeminiVoice({
+        apiKey: key,
+        voiceName: targetVoiceId,
+        preferredModel: settings.selectedVoiceModel,
+        modelAvailability: settings.modelAvailability,
+        signal: controller.signal,
+      });
+
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx) {
+        if (
+          !voicePreviewCtxRef.current ||
+          voicePreviewCtxRef.current.state === 'closed'
+        ) {
+          voicePreviewCtxRef.current = new AudioCtx();
+        }
+        const ctx = voicePreviewCtxRef.current;
+        await ctx.resume().catch(() => {});
+        const decoded = await ctx.decodeAudioData(res.wavBytes.slice(0));
+        const src = ctx.createBufferSource();
+        src.buffer = decoded;
+        src.connect(ctx.destination);
+        voicePreviewSrcRef.current = src;
+        src.onended = () => {
+          if (voicePreviewSrcRef.current === src) {
+            voicePreviewSrcRef.current = null;
+            setTestingVoiceId(null);
+          }
+        };
+        src.start();
+      } else {
+        setTestingVoiceId(null);
+      }
+    } catch (err) {
+      const isAbort =
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
+      if (!isAbort) {
+        setVoiceTestError(
+          err instanceof Error && err.message
+            ? err.message
+            : STRINGS.audio.ttsNoAudioError
+        );
+      }
+      setTestingVoiceId(null);
+    } finally {
+      voicePreviewAbortRef.current = null;
+    }
+  };
+
+  const toggleTiles = [
+    {
+      key: 'voice' as const,
+      label: STRINGS.options.voice,
+      Icon: Mic,
+      checked: options.voice,
+    },
+    {
+      key: 'soundEffects' as const,
+      label: STRINGS.options.soundEffects,
+      Icon: Volume2,
+      checked: options.soundEffects,
+    },
+    {
+      key: 'subtitles' as const,
+      label: STRINGS.options.subtitles,
+      Icon: Captions,
+      checked: options.subtitles,
+    },
+    {
+      key: 'smartText' as const,
+      label: STRINGS.options.smartText,
+      Icon: Sparkles,
+      checked: options.smartText,
+    },
+  ];
+
+  const isAutoModel = settings.textModelMode !== 'specific';
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 lg:py-8">
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
-        {/* Left / Main: Script Composer */}
+    <div className="relative overflow-x-hidden">
+      {/* Subtle static ambient glow */}
+      <div
+        aria-hidden="true"
+        className="jexra-ambient-glow pointer-events-none fixed inset-x-0 top-12 mx-auto h-72 w-full max-w-[720px] opacity-80"
+      />
+
+      <div className="relative z-10 mx-auto w-full max-w-[720px] px-4 pt-5 pb-28 sm:px-6 sm:pt-8 sm:pb-12">
+        <h1 className="mb-4 text-balance text-2xl font-semibold tracking-tight text-[#F2EFE9] sm:text-3xl">
+          {STRINGS.home.heroTitle}
+        </h1>
+
+        {/* Script composer card */}
         <section
-          aria-labelledby="home-composer-heading"
-          className="lg:col-span-7"
+          aria-label="Script"
+          className="jexra-surface rounded-2xl p-3.5 sm:p-5"
         >
-          <div className="mb-5">
-            <h1
-              id="home-composer-heading"
-              className="text-balance text-2xl font-semibold tracking-tight text-[#F3F4F8] sm:text-3xl"
-            >
-              {STRINGS.home.heading}
-            </h1>
-            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#A1A7B8] sm:text-base">
-              {STRINGS.home.subheading}
-            </p>
-          </div>
+          <textarea
+            id="jexra-script-input"
+            ref={textareaRef}
+            value={script}
+            onChange={(e) => {
+              onScriptChange(e.target.value);
+              if (emptyHint && e.target.value.trim().length > 0) {
+                setEmptyHint(false);
+              }
+            }}
+            rows={7}
+            placeholder={STRINGS.home.scriptPlaceholder}
+            className="min-h-[175px] w-full resize-y rounded-xl border border-white/[0.07] bg-[#0A0C10]/80 p-3.5 text-base leading-relaxed text-[#F2EFE9] placeholder:text-[#8A92A0] transition-colors duration-150 focus:border-[#FFB454]/65 focus:outline-none sm:min-h-[205px] sm:p-4"
+          />
 
-          {!guideDismissed ? (
-            <div className="mb-5 rounded-2xl border border-[#6D6AF6]/30 bg-[#141724] p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#F3F4F8] sm:text-sm">
-                  <HelpCircle
-                    className="h-4 w-4 shrink-0 text-[#8A87FA]"
-                    aria-hidden="true"
-                  />
-                  <span>{STRINGS.home.guideTitle}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleDismissGuide}
-                  aria-label={STRINGS.home.guideDismiss}
-                  className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg text-[#A1A7B8] hover:bg-white/[0.06] hover:text-white"
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-              <ol className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[#A1A7B8]">
-                {STRINGS.home.guideSteps.map((step, idx) => (
-                  <li key={idx} className="flex items-start gap-2">
-                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#6D6AF6]/25 text-[10px] font-semibold text-[#C5C3FF]">
-                      {idx + 1}
-                    </span>
-                    <span>{step}</span>
-                  </li>
-                ))}
-              </ol>
-              <button
-                type="button"
-                onClick={handleDismissGuide}
-                className="mt-3 min-h-[36px] rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-3 text-xs font-medium text-[#E2E5EE] hover:bg-[#252B3D]"
-              >
-                {STRINGS.home.guideDismiss}
-              </button>
-            </div>
-          ) : null}
-
-          <div className="rounded-2xl border border-white/[0.08] bg-[#141721] p-4 sm:p-5">
-            <div className="mb-2.5 flex items-center justify-between gap-3">
-              <label
-                htmlFor="jexra-script-input"
-                className="text-sm font-medium text-[#E2E5EE]"
-              >
-                {STRINGS.home.scriptLabel}
-              </label>
-
-              {script.length > 0 ? (
-                <button
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={() => {
-                    onScriptChange('');
-                    setEmptyHint(false);
-                    setLengthMismatch(null);
-                    setProgress({ stage: 'idle', activeModel: null, isRepair: false });
-                    textareaRef.current?.focus();
-                  }}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium text-[#A1A7B8] transition-colors duration-150 hover:bg-white/[0.05] hover:text-[#F3F4F8] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap shrink-0"
-                >
-                  <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{STRINGS.home.clearScript}</span>
-                </button>
-              ) : null}
-            </div>
-
-            <textarea
-              id="jexra-script-input"
-              ref={textareaRef}
-              value={script}
-              disabled={isGenerating}
-              onChange={(event) => {
-                onScriptChange(event.target.value);
-                setLengthMismatch(null);
-                if (emptyHint && event.target.value.trim().length > 0) {
-                  setEmptyHint(false);
-                }
-              }}
-              rows={7}
-              placeholder={STRINGS.home.scriptPlaceholder}
-              className="w-full resize-y rounded-xl border border-white/[0.08] bg-[#0E1119] p-4 text-base leading-relaxed text-[#F3F4F8] placeholder:text-[#6F7689] transition-colors duration-150 focus:border-[#6D6AF6]/70 focus:outline-none focus:ring-2 focus:ring-[#6D6AF6]/25 disabled:opacity-70 min-h-[180px] sm:min-h-[200px]"
-            />
-
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6F7689] tabular-nums">
-              <div className="flex flex-wrap items-center gap-2">
-                <span>
-                  {wordCount} {STRINGS.home.wordCountSuffix}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {charCount} {STRINGS.home.charCountSuffix}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {lineCount} {STRINGS.home.lineCountSuffix}
-                </span>
-              </div>
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-xs text-[#8A92A0] tabular-nums">
+            <div className="flex items-center gap-3">
+              <span>
+                {charCount} {STRINGS.home.charsSuffix}
+              </span>
               {emptyHint ? (
-                <span className="text-amber-300" role="status">
+                <span role="status" className="text-[#F2616F]">
                   {STRINGS.home.emptyScriptHint}
                 </span>
               ) : null}
             </div>
 
-            {/* 3 Example Script Chips */}
-            <div className="mt-5 border-t border-white/[0.07] pt-4">
-              <p className="mb-2.5 text-xs font-medium text-[#A1A7B8]">
-                {STRINGS.home.examplesHeading}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {STRINGS.exampleScripts.map((example) => {
-                  const isSelected = script.trim() === example.script.trim();
-                  return (
-                    <button
-                      key={example.id}
-                      type="button"
-                      disabled={isGenerating}
-                      onClick={() => handleSelectExample(example.script)}
-                      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-medium transition-colors duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] whitespace-nowrap shrink-0 ${
-                        isSelected
-                          ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
-                          : 'border-white/[0.08] bg-[#1B1F2C] text-[#D2D6E2] hover:border-white/[0.16] hover:bg-[#222738]'
-                      }`}
-                    >
-                      <Sparkles
-                        className="h-3.5 w-3.5 text-[#8A87FA]"
-                        aria-hidden="true"
-                      />
-                      <span>{example.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+            {script.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onScriptChange('');
+                  setEmptyHint(false);
+                  textareaRef.current?.focus();
+                }}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#A7ADB8] transition-colors hover:bg-white/[0.06] hover:text-[#F2EFE9]"
+              >
+                <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{STRINGS.home.clearScript}</span>
+              </button>
+            ) : null}
+          </div>
+
+          {/* Example chips: hidden immediately once script has text */}
+          {script.length === 0 ? (
+            <div className="mt-3 flex flex-wrap gap-2 border-t border-white/[0.07] pt-3">
+              {STRINGS.exampleScripts.map((example) => (
+                <button
+                  key={example.id}
+                  type="button"
+                  onClick={() => {
+                    onScriptChange(example.script);
+                    setEmptyHint(false);
+                    textareaRef.current?.focus();
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#181D26] px-3.5 text-xs font-medium text-[#F2EFE9] transition-colors hover:border-[#FFB454]/45 hover:bg-[#1F2530]"
+                >
+                  <Sparkles
+                    className="h-3.5 w-3.5 text-[#FFB454]"
+                    aria-hidden="true"
+                  />
+                  <span>{example.label}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </section>
+
+        {/* Compact interactive option chips */}
+        <section aria-label="Video setup" className="mt-4 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Length chip */}
+            <button
+              type="button"
+              onClick={() => setLengthSheetOpen(true)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/[0.08] bg-[#11151B] px-3.5 text-xs font-medium text-[#F2EFE9] transition-colors hover:border-[#FFB454]/45 hover:bg-[#181D26] tabular-nums"
+            >
+              <Clock className="h-3.5 w-3.5 text-[#FFB454]" aria-hidden="true" />
+              <span>{formatLengthBadge(options.length, trimmedScript)}</span>
+            </button>
+
+            {/* Ratio chip */}
+            <button
+              type="button"
+              onClick={() => setRatioSheetOpen(true)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/[0.08] bg-[#11151B] px-3.5 text-xs font-medium text-[#F2EFE9] transition-colors hover:border-[#FFB454]/45 hover:bg-[#181D26] tabular-nums"
+            >
+              <CurrentRatioIcon
+                className="h-3.5 w-3.5 text-[#FFB454]"
+                aria-hidden="true"
+              />
+              <span>{options.aspectRatio}</span>
+            </button>
+
+            {/* Reference style chip (+ inline remove when active) */}
+            <div className="inline-flex items-center overflow-hidden rounded-xl border border-white/[0.08] bg-[#11151B]">
+              <button
+                type="button"
+                onClick={() => setRefStyleModalOpen(true)}
+                className="inline-flex min-h-[44px] items-center gap-2 px-3.5 text-xs font-medium text-[#F2EFE9] transition-colors hover:bg-[#181D26]"
+              >
+                <Palette
+                  className="h-3.5 w-3.5 text-[#FFB454]"
+                  aria-hidden="true"
+                />
+                {referenceStyle ? (
+                  <>
+                    <span className="max-w-[120px] truncate">
+                      {referenceStyle.name}
+                    </span>
+                    <span className="flex -space-x-1">
+                      {[
+                        referenceStyle.colors.bgPrimary,
+                        referenceStyle.colors.accent,
+                      ].map((c, idx) => (
+                        <span
+                          key={idx}
+                          className="h-3 w-3 rounded-full border border-white/25"
+                          style={{ backgroundColor: c }}
+                        />
+                      ))}
+                    </span>
+                  </>
+                ) : (
+                  <span>{STRINGS.home.referenceNone}</span>
+                )}
+              </button>
+
+              {referenceStyle ? (
+                <button
+                  type="button"
+                  onClick={() => void onReferenceStyleChange(undefined)}
+                  aria-label={STRINGS.home.referenceRemoveAria}
+                  title={STRINGS.home.referenceRemoveAria}
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center border-l border-white/[0.07] text-[#A7ADB8] transition-colors hover:bg-[#F2616F]/15 hover:text-[#F2616F]"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              ) : null}
             </div>
 
-            {/* Compact Generation Settings Row */}
-            <div className="mt-5 border-t border-white/[0.07] pt-4">
-              <p className="mb-3 text-xs font-medium text-[#A1A7B8]">
-                {STRINGS.home.quickOptionsHeading}
-              </p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <span className="mb-1.5 block text-[11px] text-[#6F7689]">
-                    {STRINGS.options.lengthHeading}
-                  </span>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {LENGTH_CHOICES.map(({ value: len, label }) => {
-                      const active = options.length === len;
-                      return (
-                        <button
-                          key={len}
-                          type="button"
-                          disabled={isGenerating}
-                          onClick={() => {
-                            setLengthMismatch(null);
-                            void onOptionsChange({ ...options, length: len });
-                          }}
-                          aria-pressed={active}
-                          className={`min-h-[44px] rounded-xl border text-xs font-medium tabular-nums transition-colors duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] ${
-                            active
-                              ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
-                              : 'border-white/[0.08] bg-[#0E1119] text-[#A1A7B8] hover:bg-[#1B1F2C] hover:text-white'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+            {/* Voice source chip (visible ONLY when Voice is ON) */}
+            {options.voice ? (
+              <button
+                type="button"
+                onClick={() => setVoiceSheetOpen(true)}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#FFB454]/35 bg-[#FFB454]/10 px-3.5 text-xs font-medium text-[#F2EFE9] transition-colors hover:bg-[#FFB454]/16"
+              >
+                <Mic className="h-3.5 w-3.5 text-[#FFB454]" aria-hidden="true" />
+                <span>
+                  {voiceMode === 'own' ? STRINGS.home.voiceOwnShort : voiceName}
+                </span>
+              </button>
+            ) : null}
+          </div>
 
-                <div>
-                  <span className="mb-1.5 block text-[11px] text-[#6F7689]">
-                    {STRINGS.options.aspectRatioHeading}
-                  </span>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {ASPECT_CHOICES.map((ratio) => {
-                      const active = options.aspectRatio === ratio;
-                      return (
-                        <button
-                          key={ratio}
-                          type="button"
-                          disabled={isGenerating}
-                          onClick={() =>
-                            void onOptionsChange({
-                              ...options,
-                              aspectRatio: ratio,
-                            })
-                          }
-                          aria-pressed={active}
-                          className={`min-h-[44px] rounded-xl border text-xs font-medium tabular-nums transition-colors duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] ${
-                            active
-                              ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
-                              : 'border-white/[0.08] bg-[#0E1119] text-[#A1A7B8] hover:bg-[#1B1F2C] hover:text-white'
-                          }`}
-                        >
-                          {ratio}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+          {/* 2x2 Toggle tiles */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            {toggleTiles.map(({ key, label, Icon, checked }) => (
+              <button
+                key={key}
+                type="button"
+                role="switch"
+                aria-checked={checked}
+                onClick={() => toggleFeature(key)}
+                className={`flex min-h-[56px] items-center justify-between gap-2 rounded-2xl border px-3.5 text-left transition-all duration-150 ${
+                  checked
+                    ? 'jexra-active-glow border-[#FFB454]/55 bg-[#FFB454]/12 text-[#F2EFE9]'
+                    : 'border-white/[0.07] bg-[#11151B] text-[#A7ADB8] hover:border-white/[0.12] hover:bg-[#181D26] hover:text-[#F2EFE9]'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      checked ? 'text-[#FFB454]' : 'text-[#8A92A0]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate text-sm font-medium">{label}</span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    checked ? 'bg-[#FFB454]' : 'bg-white/15'
+                  }`}
+                />
+              </button>
+            ))}
+          </div>
 
+          {/* Collapsed More disclosure */}
+          <div className="jexra-surface rounded-2xl">
+            <button
+              type="button"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen((prev) => !prev)}
+              className="flex min-h-[48px] w-full items-center justify-between px-4 text-sm font-medium text-[#A7ADB8] transition-colors hover:text-[#F2EFE9]"
+            >
+              <span>{STRINGS.home.moreOptions}</span>
+              <ChevronDown
+                className={`h-4 w-4 transition-transform duration-150 ${
+                  moreOpen ? 'rotate-180 text-[#FFB454]' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {moreOpen ? (
+              <div className="space-y-4 border-t border-white/[0.07] px-4 py-4">
+                {/* Visual Style */}
                 <div>
-                  <span className="mb-1.5 block text-[11px] text-[#6F7689]">
-                    {STRINGS.options.styleHeading}
-                  </span>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <p className="mb-2 text-xs font-medium text-[#A7ADB8]">
+                    {STRINGS.home.styleLabel}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                     {STYLE_CHOICES.map((st) => {
                       const active = options.style === st;
                       return (
                         <button
                           key={st}
                           type="button"
-                          disabled={isGenerating}
-                          onClick={() =>
-                            void onOptionsChange({ ...options, style: st })
-                          }
                           aria-pressed={active}
-                          className={`min-h-[44px] rounded-xl border px-2 text-xs font-medium transition-colors duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] ${
+                          onClick={() =>
+                            void updateOptionsAndDefaults({
+                              ...options,
+                              style: st,
+                            })
+                          }
+                          className={`min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors ${
                             active
-                              ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
-                              : 'border-white/[0.08] bg-[#0E1119] text-[#A1A7B8] hover:bg-[#1B1F2C] hover:text-white'
+                              ? 'border-[#FFB454]/60 bg-[#FFB454]/14 text-[#F2EFE9]'
+                              : 'border-white/[0.07] bg-[#181D26] text-[#A7ADB8] hover:text-[#F2EFE9]'
                           }`}
                         >
                           {st}
@@ -570,372 +673,538 @@ export default function HomeView({
                   </div>
                 </div>
 
+                {/* Resolution */}
                 <div>
-                  <span className="mb-1.5 block text-[11px] text-[#6F7689]">
-                    {STRINGS.options.smartText}
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={options.smartText}
-                    disabled={isGenerating}
-                    onClick={() =>
-                      void onOptionsChange({
-                        ...options,
-                        smartText: !options.smartText,
-                      })
-                    }
-                    className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 text-xs font-medium transition-colors duration-150 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6] ${
-                      options.smartText
-                        ? 'border-[#6D6AF6]/70 bg-[#6D6AF6]/16 text-white'
-                        : 'border-white/[0.08] bg-[#0E1119] text-[#A1A7B8] hover:bg-[#1B1F2C]'
-                    }`}
-                  >
-                    <span>{STRINGS.options.smartTextDesc}</span>
-                    <span className="ml-2 shrink-0 font-semibold text-[#8A87FA]">
-                      {options.smartText ? 'চালু' : 'বন্ধ'}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Compact Reference Style Row */}
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#0E1119] px-3.5 py-2.5">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <Palette
-                    className="h-4 w-4 shrink-0 text-[#8A87FA]"
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0">
-                    <p className="truncate text-xs font-medium text-[#E2E5EE]">
-                      {referenceStyle
-                        ? `${STRINGS.options.referenceStyleActiveLabel}: ${referenceStyle.name}`
-                        : STRINGS.options.referenceVideoPlaceholder}
-                    </p>
-                    <p className="truncate text-[11px] text-[#6F7689]">
-                      {referenceStyle
-                        ? `${referenceStyle.mappedStyle} · ${STRINGS.referenceStyle.motionEnergyOptions[referenceStyle.motionEnergy]}`
-                        : STRINGS.options.referenceVideoLimitsHint}
-                    </p>
+                  <p className="mb-2 text-xs font-medium text-[#A7ADB8]">
+                    {STRINGS.home.resolutionLabel}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {RESOLUTION_CHOICES.map((res) => {
+                      const active = options.resolution === res;
+                      return (
+                        <button
+                          key={res}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            void updateOptionsAndDefaults({
+                              ...options,
+                              resolution: res,
+                            })
+                          }
+                          className={`min-h-[44px] rounded-xl border px-3 text-xs font-medium tabular-nums transition-colors ${
+                            active
+                              ? 'border-[#FFB454]/60 bg-[#FFB454]/14 text-[#F2EFE9]'
+                              : 'border-white/[0.07] bg-[#181D26] text-[#A7ADB8] hover:text-[#F2EFE9]'
+                          }`}
+                        >
+                          {res}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={isGenerating}
-                    onClick={() => setRefStyleModalOpen(true)}
-                    className="min-h-[38px] rounded-lg border border-white/[0.1] bg-[#1B1F2C] px-3 text-xs font-medium text-[#E2E5EE] hover:bg-[#252B3D] disabled:opacity-50 whitespace-nowrap"
-                  >
-                    {referenceStyle
-                      ? STRINGS.options.referenceStyleEditCta
-                      : STRINGS.options.referenceVideoHeading}
-                  </button>
-                  {referenceStyle ? (
+                {/* Text Model */}
+                <div>
+                  <p className="mb-2 text-xs font-medium text-[#A7ADB8]">
+                    {STRINGS.home.modelLabel}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      disabled={isGenerating}
-                      aria-label={STRINGS.options.referenceStyleRemoveCta}
-                      onClick={() => void onReferenceStyleChange(undefined)}
-                      className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-white/[0.08] bg-[#1B1F2C] text-[#A1A7B8] hover:bg-red-500/15 hover:text-red-300"
+                      aria-pressed={isAutoModel}
+                      onClick={() =>
+                        void onUpdateSettings({
+                          ...settings,
+                          textModelMode: 'auto',
+                        })
+                      }
+                      className={`min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors ${
+                        isAutoModel
+                          ? 'border-[#FFB454]/60 bg-[#FFB454]/14 text-[#F2EFE9]'
+                          : 'border-white/[0.07] bg-[#181D26] text-[#A7ADB8] hover:text-[#F2EFE9]'
+                      }`}
                     >
-                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      {STRINGS.home.modelAuto}
                     </button>
-                  ) : null}
-                </div>
-              </div>
-            </div>
 
-            {/* Missing API Key Banner */}
-            {missingKeyBanner ? (
-              <div
-                role="alert"
-                className="mt-5 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4"
-              >
-                <div className="flex items-start gap-3">
-                  <KeyRound
-                    className="mt-0.5 h-5 w-5 shrink-0 text-amber-300"
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[#F3F4F8]">
-                      {STRINGS.home.missingKeyTitle}
-                    </p>
-                    <p className="mt-1 text-xs leading-relaxed text-amber-100/85">
-                      {STRINGS.home.missingKeyBody}
-                    </p>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={onOpenSettings}
-                        className="inline-flex min-h-[44px] items-center rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#7A77F8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6]"
-                      >
-                        {STRINGS.home.goToSettingsCta}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void onSaveDraftWithSample(trimmedScript, options)
-                        }
-                        className="inline-flex min-h-[44px] items-center rounded-xl border border-white/[0.12] bg-[#1B1F2C] px-4 text-xs font-medium text-[#E2E5EE] transition-colors duration-150 hover:bg-[#242A3B]"
-                      >
-                        {STRINGS.home.saveDraftOnlyCta}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : null}
-
-            {/* Script Length Mismatch Choice Card */}
-            {lengthMismatch ? (
-              <div
-                role="status"
-                className="mt-5 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4"
-              >
-                <div className="flex items-start gap-3">
-                  <AlertTriangle
-                    className="mt-0.5 h-5 w-5 shrink-0 text-amber-300"
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[#F3F4F8]">
-                      {lengthMismatch.status === 'too_short'
-                        ? STRINGS.home.lengthMismatchTooShortTitle
-                        : STRINGS.home.lengthMismatchTooLongTitle}
-                    </p>
-                    <p className="mt-1 text-xs leading-relaxed text-amber-100/85">
-                      {lengthMismatch.message}
-                    </p>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {lengthMismatch.recommendedLength !== options.length ? (
+                    {TEXT_MODELS.map((m) => {
+                      const unavailable =
+                        settings.modelAvailability !== null &&
+                        settings.modelAvailability[m.id] === false;
+                      const active =
+                        !isAutoModel && settings.selectedTextModel === m.id;
+                      return (
                         <button
+                          key={m.id}
                           type="button"
+                          disabled={unavailable}
+                          aria-pressed={active}
                           onClick={() =>
-                            void handleProceedWithLength(
-                              lengthMismatch.recommendedLength
-                            )
+                            void onUpdateSettings({
+                              ...settings,
+                              textModelMode: 'specific',
+                              selectedTextModel: m.id,
+                            })
                           }
-                          className="inline-flex min-h-[44px] items-center rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#7A77F8]"
+                          className={`min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors disabled:opacity-45 ${
+                            active
+                              ? 'border-[#FFB454]/60 bg-[#FFB454]/14 text-[#F2EFE9]'
+                              : 'border-white/[0.07] bg-[#181D26] text-[#A7ADB8] hover:text-[#F2EFE9]'
+                          }`}
                         >
-                          {STRINGS.home.useRecommendedLengthCta} (
-                          {lengthMismatch.recommendedLength})
+                          {m.name}
                         </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleProceedWithLength(options.length)
-                        }
-                        className="inline-flex min-h-[44px] items-center rounded-xl border border-white/[0.12] bg-[#1B1F2C] px-4 text-xs font-medium text-[#E2E5EE] transition-colors duration-150 hover:bg-[#242A3B]"
-                      >
-                        {STRINGS.home.proceedCurrentLengthCta} ({options.length})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLengthMismatch(null);
-                          textareaRef.current?.focus();
-                        }}
-                        className="inline-flex min-h-[44px] items-center rounded-xl px-3 text-xs font-medium text-[#A1A7B8] hover:text-white"
-                      >
-                        {STRINGS.home.editScriptCta}
-                      </button>
-                    </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
             ) : null}
-
-            {/* Real Generation Stage Status */}
-            {progress.stage !== 'idle' ? (
-              <div className="mt-5">
-                <GenerationStatusCard
-                  progress={progress}
-                  onCancel={handleCancelGeneration}
-                  showSettingsAction={
-                    progress.stage === 'error' &&
-                    progress.message === STRINGS.generation.errorInvalidKey
-                  }
-                  onOpenSettings={onOpenSettings}
-                />
-              </div>
-            ) : null}
-
-            {/* Primary Action */}
-            <div className="mt-5">
-              <button
-                type="button"
-                onClick={handleCreateClick}
-                disabled={isGenerating}
-                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-6 text-base font-semibold text-white transition-all duration-150 hover:bg-[#7A77F8] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6]"
-              >
-                {isGenerating ? (
-                  <>
-                    <Loader2
-                      className="h-4 w-4 shrink-0 animate-spin"
-                      aria-hidden="true"
-                    />
-                    <span>{STRINGS.home.generatingCta}</span>
-                  </>
-                ) : (
-                  <>
-                    <span>{STRINGS.home.createVideoCta}</span>
-                    <ArrowRight
-                      className="h-4 w-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                  </>
-                )}
-              </button>
-            </div>
           </div>
         </section>
 
-        {/* Right: Recent Projects */}
-        <section
-          aria-labelledby="home-recent-heading"
-          className="lg:col-span-5"
-        >
-          <div className="mb-3.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <h2
-                id="home-recent-heading"
-                className="text-base font-semibold text-[#F3F4F8]"
-              >
-                {STRINGS.home.recentHeading}
-              </h2>
-              {projectsLoaded && projects.length > 0 ? (
-                <span className="text-xs text-[#6F7689] tabular-nums">
-                  {projects.length}
-                </span>
-              ) : null}
-            </div>
-
-            <div>
-              <input
-                ref={backupInputRef}
-                type="file"
-                accept=".json,application/json"
-                onChange={(e) => void handleQuickImportBackup(e)}
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={importBusy}
-                onClick={() => backupInputRef.current?.click()}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#141721] px-3 text-xs font-medium text-[#A1A7B8] transition-colors hover:bg-[#1B1F2C] hover:text-white disabled:opacity-50 whitespace-nowrap"
-              >
-                <Upload className="h-3.5 w-3.5 text-[#8A87FA]" aria-hidden="true" />
-                <span>{STRINGS.home.importBackupQuickCta}</span>
-              </button>
-            </div>
+        {/* Primary CTA (sticky bottom bar on mobile, normal block on sm+) */}
+        <div className="jexra-glass-bar fixed inset-x-0 bottom-0 z-30 border-t border-white/[0.07] px-4 py-3 sm:static sm:mt-5 sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+          <div className="mx-auto max-w-[720px]">
+            <button
+              type="button"
+              disabled={launching}
+              onClick={() => void handleGenerateClick()}
+              className="jexra-btn-primary flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl px-6 text-base font-semibold active:scale-[0.99] disabled:opacity-60"
+            >
+              {launching ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+              )}
+              <span>
+                {launching ? STRINGS.home.generatingCta : STRINGS.home.generateCta}
+              </span>
+            </button>
           </div>
-
-          {importFeedback ? (
-            <div
-              role="status"
-              className={`mb-3 rounded-xl border px-3.5 py-2 text-xs ${
-                importFeedback.type === 'success'
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border-red-500/30 bg-red-500/10 text-red-300'
-              }`}
-            >
-              {importFeedback.text}
-            </div>
-          ) : null}
-
-          {!projectsLoaded ? (
-            <div
-              aria-busy="true"
-              className="space-y-3 rounded-2xl border border-white/[0.08] bg-[#141721] p-4"
-            >
-              {[1, 2, 3].map((item) => (
-                <div
-                  key={item}
-                  className="h-[64px] animate-pulse rounded-xl bg-[#1B1F2C]"
-                />
-              ))}
-            </div>
-          ) : projects.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#141721] px-6 py-10 text-center">
-              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#1B1F2C] text-[#A1A7B8]">
-                <Film className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <p className="mt-3 text-sm font-medium text-[#E2E5EE]">
-                {STRINGS.home.recentEmptyTitle}
-              </p>
-              <p className="mt-1 max-w-xs text-xs leading-relaxed text-[#6F7689]">
-                {STRINGS.home.recentEmptyBody}
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-[#141721]">
-              {projects.map((project) => (
-                <div
-                  key={project.id}
-                  className="flex items-center gap-2 px-3 py-2.5 transition-colors duration-150 first:rounded-t-2xl last:rounded-b-2xl hover:bg-white/[0.025]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpenProject(project)}
-                    className="flex min-h-[52px] min-w-0 flex-1 flex-col items-start justify-center rounded-xl px-2 py-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6D6AF6]"
-                  >
-                    <span className="w-full truncate text-sm font-medium text-[#F3F4F8]">
-                      {project.title}
-                    </span>
-                    <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[#6F7689] tabular-nums">
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3 w-3" aria-hidden="true" />
-                        {formatRelativeTimeBn(project.updatedAt)}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{project.options.aspectRatio}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{project.options.length}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{project.options.style}</span>
-                      <span aria-hidden="true">·</span>
-                      <span
-                        className={
-                          project.planSource === 'generated'
-                            ? 'text-[#8A87FA]'
-                            : 'text-[#6F7689]'
-                        }
-                      >
-                        {project.planSource === 'generated'
-                          ? project.generatedWithModel ||
-                            STRINGS.studio.generatedLabel
-                          : STRINGS.studio.sampleBadge}
-                      </span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPendingDeleteId(project.id)}
-                    aria-label={`${STRINGS.home.deleteProjectAria}: ${project.title}`}
-                    className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-[#6F7689] transition-colors duration-150 hover:bg-red-500/12 hover:text-red-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400"
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        </div>
       </div>
 
-      <ConfirmDialog
-        open={pendingDeleteId !== null}
-        title={STRINGS.home.deleteDialogTitle}
-        body={STRINGS.home.deleteDialogBody}
-        confirmLabel={STRINGS.home.confirmDelete}
-        cancelLabel={STRINGS.home.cancel}
-        onConfirm={handleConfirmDelete}
-        onCancel={() => setPendingDeleteId(null)}
-      />
+      {/* Length Sheet */}
+      <BottomSheetModal
+        open={lengthSheetOpen}
+        onClose={() => setLengthSheetOpen(false)}
+        title={STRINGS.home.lengthChip}
+        size="sm"
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-2 rounded-xl bg-[#0A0C10] p-1">
+            {(['auto', 'custom'] as const).map((mode) => {
+              const active = options.length.mode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() =>
+                    void onOptionsChange({
+                      ...options,
+                      length: {
+                        mode,
+                        seconds:
+                          mode === 'auto'
+                            ? autoEstimatedSec
+                            : clampVideoSeconds(options.length.seconds),
+                      },
+                    })
+                  }
+                  className={`min-h-[44px] rounded-lg text-sm font-medium transition-colors ${
+                    active
+                      ? 'jexra-btn-primary'
+                      : 'text-[#A7ADB8] hover:text-[#F2EFE9]'
+                  }`}
+                >
+                  {mode === 'auto'
+                    ? STRINGS.home.lengthAuto
+                    : STRINGS.home.lengthCustom}
+                </button>
+              );
+            })}
+          </div>
 
+          {options.length.mode === 'auto' ? (
+            <div className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-[#11151B] px-4 py-3.5">
+              <span className="text-sm text-[#A7ADB8]">
+                {STRINGS.home.lengthEstimateLabel}
+              </span>
+              <span className="font-mono text-lg font-semibold text-[#FFB454] tabular-nums">
+                {autoEstimatedSec}
+                {STRINGS.home.lengthSecondsSuffix}
+              </span>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-[#A7ADB8]">
+                  {STRINGS.home.lengthSliderLabel}
+                </span>
+                <span className="font-mono text-sm font-semibold text-[#FFB454] tabular-nums">
+                  {options.length.seconds}
+                  {STRINGS.home.lengthSecondsSuffix}
+                </span>
+              </div>
+
+              <input
+                type="range"
+                min={MIN_VIDEO_SECONDS}
+                max={MAX_VIDEO_SECONDS}
+                step={5}
+                value={clampVideoSeconds(options.length.seconds)}
+                onChange={(e) =>
+                  void onOptionsChange({
+                    ...options,
+                    length: {
+                      mode: 'custom',
+                      seconds: clampVideoSeconds(Number(e.target.value)),
+                    },
+                  })
+                }
+                aria-label={STRINGS.home.lengthSliderLabel}
+                className="h-8 w-full cursor-pointer accent-[#FFB454]"
+              />
+
+              <div className="grid grid-cols-5 gap-1.5">
+                {QUICK_DURATION_PRESETS.map((sec) => {
+                  const active = options.length.seconds === sec;
+                  return (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() =>
+                        void onOptionsChange({
+                          ...options,
+                          length: { mode: 'custom', seconds: sec },
+                        })
+                      }
+                      className={`min-h-[40px] rounded-xl border text-xs font-medium tabular-nums ${
+                        active
+                          ? 'border-[#FFB454]/60 bg-[#FFB454]/14 text-[#F2EFE9]'
+                          : 'border-white/[0.07] bg-[#11151B] text-[#A7ADB8] hover:text-[#F2EFE9]'
+                      }`}
+                    >
+                      {sec >= 60 ? `${sec / 60}m` : `${sec}s`}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {options.length.seconds > 60 ? (
+                <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  {STRINGS.home.lengthLongWarning}
+                </p>
+              ) : null}
+            </div>
+          )}
+        </div>
+      </BottomSheetModal>
+
+      {/* Ratio Sheet */}
+      <BottomSheetModal
+        open={ratioSheetOpen}
+        onClose={() => setRatioSheetOpen(false)}
+        title={STRINGS.home.ratioChip}
+        size="sm"
+      >
+        <div className="grid grid-cols-3 gap-2.5">
+          {RATIO_OPTIONS.map(({ value, label, Icon }) => {
+            const active = options.aspectRatio === value;
+            return (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  void updateOptionsAndDefaults({
+                    ...options,
+                    aspectRatio: value,
+                  });
+                  setRatioSheetOpen(false);
+                }}
+                className={`flex min-h-[76px] flex-col items-center justify-center gap-2 rounded-2xl border text-sm font-semibold tabular-nums transition-colors ${
+                  active
+                    ? 'jexra-active-glow border-[#FFB454]/65 bg-[#FFB454]/14 text-[#F2EFE9]'
+                    : 'border-white/[0.08] bg-[#11151B] text-[#A7ADB8] hover:text-[#F2EFE9]'
+                }`}
+              >
+                <Icon
+                  className={`h-5 w-5 ${active ? 'text-[#FFB454]' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </BottomSheetModal>
+
+      {/* Voice Source Sheet */}
+      <BottomSheetModal
+        open={voiceSheetOpen}
+        onClose={() => setVoiceSheetOpen(false)}
+        title={STRINGS.home.voiceSourceChip}
+        size="sm"
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-2 rounded-xl bg-[#0A0C10] p-1">
+            {(['ai', 'own'] as const).map((mode) => {
+              const active = voiceMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onVoiceModeChange(mode)}
+                  className={`min-h-[44px] rounded-lg text-sm font-medium transition-colors ${
+                    active
+                      ? 'jexra-btn-primary'
+                      : 'text-[#A7ADB8] hover:text-[#F2EFE9]'
+                  }`}
+                >
+                  {mode === 'ai'
+                    ? STRINGS.home.voiceAiShort
+                    : STRINGS.home.voiceOwnShort}
+                </button>
+              );
+            })}
+          </div>
+
+          {voiceMode === 'ai' ? (
+            <div className="space-y-2">
+              {TTS_VOICES.map((voice) => {
+                const selected = voiceName === voice.id;
+                const testing = testingVoiceId === voice.id;
+                return (
+                  <div
+                    key={voice.id}
+                    className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+                      selected
+                        ? 'border-[#FFB454]/55 bg-[#FFB454]/10'
+                        : 'border-white/[0.07] bg-[#11151B]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onVoiceNameChange(voice.id);
+                        void onUpdateSettings({
+                          ...settings,
+                          defaultVoiceName: voice.id,
+                        });
+                      }}
+                      className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 text-left"
+                    >
+                      <span
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                          selected
+                            ? 'border-[#FFB454] bg-[#FFB454] text-[#1A1206]'
+                            : 'border-white/25'
+                        }`}
+                      >
+                        {selected ? (
+                          <Check className="h-3 w-3" aria-hidden="true" />
+                        ) : null}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium text-[#F2EFE9]">
+                          {voice.label}
+                        </span>
+                        <span className="block truncate text-xs text-[#8A92A0]">
+                          {voice.tone}
+                        </span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleTestVoiceSample(voice.id)}
+                      className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#181D26] px-3 text-xs font-medium text-[#F2EFE9] hover:border-[#FFB454]/45"
+                    >
+                      {testing ? (
+                        <Loader2
+                          className="h-3.5 w-3.5 animate-spin text-[#FFB454]"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Volume2
+                          className="h-3.5 w-3.5 text-[#FFB454]"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>
+                        {testing
+                          ? STRINGS.audio.testingVoiceBtn
+                          : STRINGS.audio.testVoiceBtn}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
+
+              {voiceTestError ? (
+                <p role="alert" className="text-xs text-[#F2616F]">
+                  {voiceTestError}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-white/[0.07] bg-[#11151B] p-3.5 text-xs text-[#A7ADB8]">
+              {STRINGS.audio.ownVoiceManualHint}
+            </div>
+          )}
+        </div>
+      </BottomSheetModal>
+
+      {/* Inline API Key Gate Sheet */}
+      <BottomSheetModal
+        open={apiKeySheetOpen}
+        onClose={() => setApiKeySheetOpen(false)}
+        title={STRINGS.home.apiKeySheetTitle}
+        size="sm"
+      >
+        <div className="space-y-4">
+          <div className="relative flex items-center">
+            <KeyRound
+              className="pointer-events-none absolute left-3.5 h-4 w-4 text-[#FFB454]"
+              aria-hidden="true"
+            />
+            <input
+              type={showKey ? 'text' : 'password'}
+              value={apiKeyInput}
+              onChange={(e) => {
+                setApiKeyInput(e.target.value);
+                setKeyError(null);
+              }}
+              placeholder={STRINGS.settings.apiKeyPlaceholder}
+              autoComplete="off"
+              spellCheck={false}
+              className="min-h-[48px] w-full rounded-xl border border-white/[0.08] bg-[#0A0C10] pr-12 pl-10 font-mono text-sm text-[#F2EFE9] placeholder:font-sans placeholder:text-[#8A92A0] focus:border-[#FFB454]/65 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setShowKey((prev) => !prev)}
+              aria-label={
+                showKey ? STRINGS.settings.hideKey : STRINGS.settings.showKey
+              }
+              title={
+                showKey ? STRINGS.settings.hideKey : STRINGS.settings.showKey
+              }
+              className="absolute right-1 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[#A7ADB8] hover:text-[#F2EFE9]"
+            >
+              {showKey ? (
+                <EyeOff className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Eye className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+
+          {keyError ? (
+            <p role="alert" className="text-xs text-[#F2616F]">
+              {keyError}
+            </p>
+          ) : null}
+
+          {keyTestStatus.state === 'valid' ? (
+            <p className="text-xs text-[#4ADE9A] tabular-nums">
+              {STRINGS.settings.keyTestSuccessPrefix} {keyTestStatus.modelCount}
+            </p>
+          ) : keyTestStatus.state === 'invalid' ||
+            keyTestStatus.state === 'rate_limit' ||
+            keyTestStatus.state === 'offline' ||
+            keyTestStatus.state === 'error' ? (
+            <p role="alert" className="text-xs text-[#F2616F]">
+              {keyTestStatus.message}
+            </p>
+          ) : null}
+
+          <div className="flex gap-2.5">
+            <button
+              type="button"
+              disabled={keyTestStatus.state === 'testing' || savingKey}
+              onClick={() => void handleTestKeyInSheet()}
+              className="min-h-[44px] rounded-xl border border-white/[0.1] bg-[#181D26] px-4 text-xs font-medium text-[#F2EFE9] hover:bg-[#1F2530] disabled:opacity-50"
+            >
+              {keyTestStatus.state === 'testing'
+                ? STRINGS.home.apiKeyTesting
+                : STRINGS.home.apiKeyTestBtn}
+            </button>
+            <button
+              type="button"
+              disabled={savingKey}
+              onClick={() => void handleSaveKeyAndContinue()}
+              className="jexra-btn-primary flex min-h-[44px] flex-1 items-center justify-center rounded-xl px-4 text-sm font-semibold disabled:opacity-50"
+            >
+              {STRINGS.home.apiKeySaveContinue}
+            </button>
+          </div>
+        </div>
+      </BottomSheetModal>
+
+      {/* Length Mismatch Choice Sheet */}
+      <BottomSheetModal
+        open={lengthMismatch !== null}
+        onClose={() => setLengthMismatch(null)}
+        title={STRINGS.home.lengthMismatchTitle}
+        size="sm"
+      >
+        {lengthMismatch ? (
+          <div className="space-y-4">
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100">
+              <AlertTriangle
+                className="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
+                aria-hidden="true"
+              />
+              <span>{lengthMismatch.message}</span>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              {lengthMismatch.recommendedLength.seconds !==
+              options.length.seconds ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleProceedLengthChoice(
+                      lengthMismatch.recommendedLength
+                    )
+                  }
+                  className="jexra-btn-primary min-h-[44px] w-full rounded-xl px-4 text-sm font-semibold tabular-nums"
+                >
+                  {STRINGS.home.useRecommendedLengthCta} (
+                  {lengthMismatch.recommendedLength.seconds}s)
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={() => void handleProceedLengthChoice(options.length)}
+                className="min-h-[44px] w-full rounded-xl border border-white/[0.1] bg-[#181D26] px-4 text-sm font-medium text-[#F2EFE9] tabular-nums hover:bg-[#1F2530]"
+              >
+                {STRINGS.home.proceedCurrentLengthCta} ({options.length.seconds}s)
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setLengthMismatch(null);
+                  textareaRef.current?.focus();
+                }}
+                className="min-h-[44px] w-full rounded-xl text-xs font-medium text-[#A7ADB8] hover:text-[#F2EFE9]"
+              >
+                {STRINGS.home.editScriptCta}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </BottomSheetModal>
+
+      {/* Reference Style Modal */}
       <ReferenceStyleModal
         open={refStyleModalOpen}
         activeStyle={referenceStyle}

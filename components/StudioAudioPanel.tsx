@@ -505,14 +505,14 @@ export default function StudioAudioPanel({
   return (
     <section
       aria-labelledby="studio-audio-heading"
-      className="rounded-2xl border border-white/[0.08] bg-[#141721] p-4 sm:p-5"
+      className="jexra-surface rounded-2xl p-4 sm:p-5"
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Volume2 className="h-4 w-4 text-[#8A87FA]" aria-hidden="true" />
+          <Volume2 className="h-4 w-4 text-[#FFB454]" aria-hidden="true" />
           <h2
             id="studio-audio-heading"
-            className="text-sm font-semibold text-[#E2E5EE]"
+            className="text-sm font-semibold text-[#F2EFE9]"
           >
             {STRINGS.audio.panelTitle}
           </h2>
@@ -522,8 +522,8 @@ export default function StudioAudioPanel({
           <span
             className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium ${
               sfxEnabled
-                ? 'bg-[#6D6AF6]/16 text-[#C5C3FF]'
-                : 'bg-[#1B1F2C] text-[#6F7689]'
+                ? 'bg-[#FFB454]/15 text-[#FFB454]'
+                : 'bg-[#181D26] text-[#8A92A0]'
             }`}
           >
             {sfxEnabled ? (
@@ -541,21 +541,21 @@ export default function StudioAudioPanel({
       </div>
 
       {!voiceEnabled ? (
-        <p className="rounded-xl border border-white/[0.06] bg-[#10131C] px-3.5 py-2.5 text-xs leading-relaxed text-[#A1A7B8]">
+        <p className="rounded-xl border border-white/[0.06] bg-[#0A0C10] px-3.5 py-2.5 text-xs leading-relaxed text-[#A7ADB8]">
           {STRINGS.audio.voiceDisabledHint}
         </p>
       ) : (
         <div className="space-y-4">
           {/* Voice Mode Switch: AI Voice vs Own Voice */}
-          <div className="grid grid-cols-2 gap-2 rounded-xl bg-[#10131C] p-1">
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#0A0C10] p-1">
             <button
               type="button"
               onClick={() => void onVoiceModeChange('ai')}
               aria-pressed={voiceMode === 'ai'}
-              className={`min-h-[44px] rounded-lg px-3 text-xs font-semibold transition-colors duration-150 ${
+              className={`min-h-[44px] rounded-lg px-3 text-xs font-semibold transition-all duration-150 ${
                 voiceMode === 'ai'
-                  ? 'bg-[#6D6AF6] text-white'
-                  : 'text-[#A1A7B8] hover:text-white'
+                  ? 'jexra-btn-primary'
+                  : 'text-[#A7ADB8] hover:text-[#F2EFE9]'
               }`}
             >
               {STRINGS.audio.modeAiLabel}
@@ -564,10 +564,10 @@ export default function StudioAudioPanel({
               type="button"
               onClick={() => void onVoiceModeChange('own')}
               aria-pressed={voiceMode === 'own'}
-              className={`min-h-[44px] rounded-lg px-3 text-xs font-semibold transition-colors duration-150 ${
+              className={`min-h-[44px] rounded-lg px-3 text-xs font-semibold transition-all duration-150 ${
                 voiceMode === 'own'
-                  ? 'bg-[#6D6AF6] text-white'
-                  : 'text-[#A1A7B8] hover:text-white'
+                  ? 'jexra-btn-primary'
+                  : 'text-[#A7ADB8] hover:text-[#F2EFE9]'
               }`}
             >
               {STRINGS.audio.modeOwnLabel}
@@ -578,15 +578,15 @@ export default function StudioAudioPanel({
             <div className="space-y-3">
               {/* Voice Selector & Short Test */}
               <div className="flex flex-wrap items-end gap-2.5">
-                <label className="min-w-[190px] flex-1">
-                  <span className="mb-1.5 block text-xs font-medium text-[#A1A7B8]">
+                <label className="min-w-[180px] flex-1">
+                  <span className="mb-1.5 block text-xs font-medium text-[#A7ADB8]">
                     {STRINGS.audio.voiceSelectLabel}
                   </span>
                   <select
                     value={voiceName || DEFAULT_TTS_VOICE_ID}
                     disabled={isTtsBusy}
                     onChange={(e) => void onVoiceNameChange(e.target.value)}
-                    className="min-h-[44px] w-full rounded-xl border border-white/[0.08] bg-[#10131C] px-3 text-xs font-medium text-[#F3F4F8] focus:border-[#6D6AF6]/70 focus:outline-none disabled:opacity-50"
+                    className="min-h-[44px] w-full rounded-xl border border-white/[0.08] bg-[#0A0C10] px-3 text-xs font-medium text-[#F2EFE9] focus:border-[#FFB454]/70 focus:outline-none disabled:opacity-50"
                   >
                     {TTS_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
@@ -600,12 +600,12 @@ export default function StudioAudioPanel({
                   type="button"
                   disabled={isTtsBusy}
                   onClick={() => void handleTestVoice()}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-3.5 text-xs font-medium text-[#E2E5EE] transition-colors hover:bg-[#252B3D] disabled:opacity-50 whitespace-nowrap"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#181D26] px-3.5 text-xs font-medium text-[#F2EFE9] transition-colors hover:bg-white/[0.08] disabled:opacity-50 whitespace-nowrap"
                 >
                   {isTestingVoice ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#8A87FA]" aria-hidden="true" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FFB454]" aria-hidden="true" />
                   ) : (
-                    <Volume2 className="h-3.5 w-3.5 text-[#8A87FA]" aria-hidden="true" />
+                    <Volume2 className="h-3.5 w-3.5 text-[#FFB454]" aria-hidden="true" />
                   )}
                   <span>
                     {isTestingVoice
@@ -621,7 +621,7 @@ export default function StudioAudioPanel({
                   type="button"
                   disabled={isTtsBusy}
                   onClick={() => void handleGenerateAiVoices()}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#6D6AF6] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#7A77F8] disabled:opacity-55"
+                  className="jexra-btn-primary inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-xs font-semibold transition-all disabled:opacity-55"
                 >
                   {isTtsBusy ? (
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -641,7 +641,7 @@ export default function StudioAudioPanel({
                   <button
                     type="button"
                     onClick={handleCancelTts}
-                    className="min-h-[44px] rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-3.5 text-xs font-medium text-[#E2E5EE] hover:bg-red-500/15 hover:text-red-300"
+                    className="min-h-[44px] rounded-xl border border-white/[0.1] bg-[#181D26] px-3.5 text-xs font-medium text-[#F2EFE9] hover:bg-[#F2616F]/15 hover:text-[#F2616F]"
                   >
                     {STRINGS.audio.cancelTtsBtn}
                   </button>
@@ -650,21 +650,21 @@ export default function StudioAudioPanel({
 
               {/* Live TTS Progress */}
               {isTtsBusy ? (
-                <div className="space-y-1.5 rounded-xl border border-[#6D6AF6]/30 bg-[#10131C] p-3 text-xs">
-                  <div className="flex items-center justify-between text-[#E2E5EE] tabular-nums">
+                <div className="space-y-1.5 rounded-xl border border-[#FFB454]/30 bg-[#0A0C10] p-3 text-xs">
+                  <div className="flex items-center justify-between text-[#F2EFE9] tabular-nums">
                     <span>
                       {STRINGS.audio.ttsProgressPrefix} {ttsProgress.completedClips}/
                       {ttsProgress.totalClips}
                     </span>
                     {ttsProgress.activeModel ? (
-                      <span className="font-mono text-[11px] text-[#8A87FA]">
+                      <span className="font-mono text-[11px] text-[#FFB454]">
                         {ttsProgress.activeModel}
                       </span>
                     ) : null}
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
                     <div
-                      className="h-full rounded-full bg-[#6D6AF6] transition-[width] duration-200"
+                      className="h-full rounded-full bg-gradient-to-r from-[#FFB454] to-[#FF7A59] transition-[width] duration-200"
                       style={{
                         width: `${
                           ttsProgress.totalClips > 0
@@ -678,7 +678,7 @@ export default function StudioAudioPanel({
                     />
                   </div>
                   {ttsProgress.stage === 'waiting_rate_limit' ? (
-                    <p className="text-[11px] text-amber-300">
+                    <p className="text-[11px] text-[#FFB454]">
                       {STRINGS.audio.ttsRateLimitWait}
                     </p>
                   ) : null}
@@ -688,7 +688,7 @@ export default function StudioAudioPanel({
               {/* Cache status */}
               {!isTtsBusy && totalNarrationCount > 0 ? (
                 missingVoiceCount === 0 ? (
-                  <p className="flex items-center gap-1.5 text-xs text-emerald-300">
+                  <p className="flex items-center gap-1.5 text-xs text-[#4ADE9A]">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>
                       {STRINGS.audio.ttsReadySummary} ({cachedClipCount}/
@@ -696,7 +696,7 @@ export default function StudioAudioPanel({
                     </span>
                   </p>
                 ) : (
-                  <p className="text-xs text-amber-300/90">
+                  <p className="text-xs text-[#FFB454]">
                     {STRINGS.audio.ttsNeedsSyncNotice} ({cachedClipCount}/
                     {totalNarrationCount})
                   </p>
@@ -707,10 +707,10 @@ export default function StudioAudioPanel({
               {totalDurationSec > 60 ? (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-200"
+                  className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs leading-relaxed text-[#F2EFE9]"
                 >
                   <AlertTriangle
-                    className="mt-0.5 h-4 w-4 shrink-0 text-amber-400"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-[#FFB454]"
                     aria-hidden="true"
                   />
                   <span>
@@ -722,16 +722,16 @@ export default function StudioAudioPanel({
               {ttsError ? (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2.5 text-xs text-red-300"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F2616F]/30 bg-[#F2616F]/10 px-3 py-2.5 text-xs text-[#F2616F]"
                 >
                   <span>{ttsError}</span>
                   {ttsError === STRINGS.audio.ttsMissingKeyError ? (
                     <button
                       type="button"
                       onClick={onOpenSettings}
-                      className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/20"
+                      className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium text-[#F2EFE9] hover:bg-white/20"
                     >
-                      {STRINGS.home.goToSettingsCta}
+                      {STRINGS.nav.settings}
                     </button>
                   ) : null}
                 </div>
@@ -745,10 +745,10 @@ export default function StudioAudioPanel({
                   type="button"
                   disabled={isProcessingOwnAudio || isTranscribing}
                   onClick={() => void handleStartRecording()}
-                  className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                  className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-xs font-semibold transition-all disabled:opacity-50 ${
                     isRecording
-                      ? 'bg-red-500 text-white hover:bg-red-600'
-                      : 'bg-[#6D6AF6] text-white hover:bg-[#7A77F8]'
+                      ? 'bg-[#F2616F] text-white'
+                      : 'jexra-btn-primary'
                   }`}
                 >
                   {isRecording ? (
@@ -777,7 +777,7 @@ export default function StudioAudioPanel({
                   type="button"
                   disabled={isRecording || isProcessingOwnAudio || isTranscribing}
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#1B1F2C] px-3.5 text-xs font-medium text-[#E2E5EE] hover:bg-[#252B3D] disabled:opacity-50"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#181D26] px-3.5 text-xs font-medium text-[#F2EFE9] hover:bg-white/[0.08] disabled:opacity-50"
                 >
                   <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{STRINGS.audio.ownVoiceUpload}</span>
@@ -789,7 +789,8 @@ export default function StudioAudioPanel({
                     disabled={isRecording || isProcessingOwnAudio || isTranscribing}
                     onClick={() => void onDeleteOwnVoice()}
                     aria-label={STRINGS.audio.ownVoiceDelete}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#1B1F2C] px-3 text-xs text-red-300 hover:bg-red-500/15 disabled:opacity-50"
+                    title={STRINGS.audio.ownVoiceDelete}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#181D26] px-3 text-xs text-[#F2616F] hover:bg-[#F2616F]/15 disabled:opacity-50"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{STRINGS.audio.ownVoiceDelete}</span>
@@ -798,26 +799,26 @@ export default function StudioAudioPanel({
               </div>
 
               {isProcessingOwnAudio ? (
-                <div className="flex items-center gap-2 text-xs text-[#A1A7B8]">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#8A87FA]" aria-hidden="true" />
-                  <span>অডিও প্রক্রিয়াকরণ হচ্ছে...</span>
+                <div className="flex items-center gap-2 text-xs text-[#A7ADB8]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FFB454]" aria-hidden="true" />
+                  <span>Processing audio...</span>
                 </div>
               ) : null}
 
               {hasOwnClip ? (
-                <div className="space-y-3 rounded-xl border border-white/[0.08] bg-[#10131C] p-3.5">
+                <div className="space-y-3 rounded-xl border border-white/[0.08] bg-[#0A0C10] p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[#4ADE9A]">
                       <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                       {STRINGS.audio.ownVoiceReadyStatus}
                     </span>
-                    <span className="font-mono text-[#A1A7B8] tabular-nums">
+                    <span className="font-mono text-[#A7ADB8] tabular-nums">
                       {STRINGS.audio.ownVoiceDurationLabel}{' '}
                       {ownVoiceDurationSec?.toFixed(1)}s
                     </span>
                   </div>
 
-                  <p className="text-[11px] leading-relaxed text-[#A1A7B8]">
+                  <p className="text-[11px] leading-relaxed text-[#A7ADB8]">
                     {STRINGS.audio.ownVoicePrivacyNote}
                   </p>
 
@@ -826,12 +827,12 @@ export default function StudioAudioPanel({
                       type="button"
                       disabled={isTranscribing}
                       onClick={() => void handleTranscribeOwnVoice()}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#6D6AF6]/20 px-3.5 text-xs font-semibold text-[#C5C3FF] transition-colors hover:bg-[#6D6AF6]/30 disabled:opacity-50"
+                      className="jexra-active-glow inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold text-[#F2EFE9] transition-colors disabled:opacity-50"
                     >
                       {isTranscribing ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                       ) : (
-                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Sparkles className="h-3.5 w-3.5 text-[#FFB454]" aria-hidden="true" />
                       )}
                       <span>
                         {isTranscribing
@@ -844,50 +845,51 @@ export default function StudioAudioPanel({
                       type="button"
                       disabled={isTranscribing}
                       onClick={() => void handleSplitScenesEvenly()}
-                      className="inline-flex min-h-[44px] items-center rounded-xl border border-white/[0.08] bg-[#1B1F2C] px-3 text-xs font-medium text-[#E2E5EE] hover:bg-[#252B3D] disabled:opacity-50"
+                      className="inline-flex min-h-[44px] items-center rounded-xl border border-white/[0.08] bg-[#181D26] px-3 text-xs font-medium text-[#F2EFE9] hover:bg-white/[0.08] disabled:opacity-50"
                     >
                       {STRINGS.audio.ownVoiceSplitEvenlyBtn}
                     </button>
                   </div>
 
                   {approxTimingApplied || (ownVoiceTranscript && ownVoiceTranscript.length > 0) ? (
-                    <p className="text-[11px] text-amber-300/90">
+                    <p className="text-[11px] text-[#FFB454]">
                       {STRINGS.audio.ownVoiceApproxTimingNote}
                     </p>
                   ) : null}
 
-                  {/* Manual Per-Scene Boundary & Duration Adjuster (works with or without transcription) */}
                   <div className="space-y-1.5 border-t border-white/[0.06] pt-2.5">
-                    <p className="text-[11px] font-medium text-[#A1A7B8]">
+                    <p className="text-[11px] font-medium text-[#A7ADB8]">
                       {STRINGS.audio.ownVoiceManualHint}
                     </p>
                     <div className="grid gap-1.5 sm:grid-cols-2">
                       {plan.scenes.map((scene, idx) => (
                         <div
                           key={scene.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#141721] px-2.5 py-1.5 text-xs"
+                          className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#11151B] px-2.5 py-1.5 text-xs"
                         >
-                          <span className="min-w-0 truncate text-[#E2E5EE]">
+                          <span className="min-w-0 truncate text-[#F2EFE9]">
                             {STRINGS.studio.sceneSlotLabel} {idx + 1}:{' '}
                             {getEffectiveSceneNarration(scene) || scene.texts.headline}
                           </span>
                           <div className="flex shrink-0 items-center gap-1">
                             <button
                               type="button"
-                              aria-label={`দৃশ্য ${idx + 1} সময় কমান`}
+                              aria-label={`Decrease scene ${idx + 1} duration`}
+                              title={`Decrease scene ${idx + 1} duration`}
                               onClick={() => void onAdjustSceneDuration(scene.id, -0.5)}
-                              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-[#1B1F2C] text-[#A1A7B8] hover:text-white"
+                              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-[#181D26] text-[#A7ADB8] hover:text-[#F2EFE9]"
                             >
                               <Minus className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
-                            <span className="w-10 text-center font-mono text-[11px] text-[#F3F4F8] tabular-nums">
+                            <span className="w-10 text-center font-mono text-[11px] text-[#F2EFE9] tabular-nums">
                               {scene.duration.toFixed(1)}s
                             </span>
                             <button
                               type="button"
-                              aria-label={`দৃশ্য ${idx + 1} সময় বাড়ান`}
+                              aria-label={`Increase scene ${idx + 1} duration`}
+                              title={`Increase scene ${idx + 1} duration`}
                               onClick={() => void onAdjustSceneDuration(scene.id, 0.5)}
-                              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-[#1B1F2C] text-[#A1A7B8] hover:text-white"
+                              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-[#181D26] text-[#A7ADB8] hover:text-[#F2EFE9]"
                             >
                               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
@@ -899,13 +901,13 @@ export default function StudioAudioPanel({
 
                   {ownVoiceTranscript && ownVoiceTranscript.length > 0 ? (
                     <div className="space-y-1 border-t border-white/[0.06] pt-2.5">
-                      <p className="text-[11px] font-medium text-[#A1A7B8]">
+                      <p className="text-[11px] font-medium text-[#A7ADB8]">
                         {STRINGS.audio.ownVoiceTranscriptHeading}
                       </p>
-                      <div className="max-h-28 space-y-1 overflow-y-auto text-[11px] text-[#D2D6E2]">
+                      <div className="max-h-28 space-y-1 overflow-y-auto text-[11px] text-[#A7ADB8]">
                         {ownVoiceTranscript.map((seg, i) => (
                           <p key={i} className="leading-relaxed">
-                            <span className="mr-1.5 font-mono text-[#8A87FA] tabular-nums">
+                            <span className="mr-1.5 font-mono text-[#FFB454] tabular-nums">
                               [{seg.startSec.toFixed(1)}s]
                             </span>
                             <span>{seg.text}</span>
@@ -920,16 +922,16 @@ export default function StudioAudioPanel({
               {ownVoiceError ? (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-[#FFB454]"
                 >
                   <span>{ownVoiceError}</span>
                   {ownVoiceError === STRINGS.audio.ttsMissingKeyError ? (
                     <button
                       type="button"
                       onClick={onOpenSettings}
-                      className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/20"
+                      className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-medium text-[#F2EFE9] hover:bg-white/20"
                     >
-                      {STRINGS.home.goToSettingsCta}
+                      {STRINGS.nav.settings}
                     </button>
                   ) : null}
                 </div>
@@ -939,19 +941,19 @@ export default function StudioAudioPanel({
         </div>
       )}
 
-      {/* Subtitle Offset Control (Works with Voice ON or OFF whenever Subtitles are ON) */}
+      {/* Subtitle Offset Control */}
       {subtitlesEnabled ? (
         <div className="mt-4 border-t border-white/[0.07] pt-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="subtitle-offset-slider"
-              className="flex items-center gap-1.5 text-xs font-medium text-[#E2E5EE]"
+              className="flex items-center gap-1.5 text-xs font-medium text-[#F2EFE9]"
             >
-              <Captions className="h-3.5 w-3.5 text-[#8A87FA]" aria-hidden="true" />
+              <Captions className="h-3.5 w-3.5 text-[#FFB454]" aria-hidden="true" />
               <span>{STRINGS.audio.subtitleOffsetLabel}</span>
             </label>
             <div className="flex items-center gap-2">
-              <span className="font-mono text-xs text-[#8A87FA] tabular-nums">
+              <span className="font-mono text-xs text-[#FFB454] tabular-nums">
                 {subtitleOffsetSec >= 0 ? '+' : ''}
                 {subtitleOffsetSec.toFixed(1)}s
               </span>
@@ -959,7 +961,7 @@ export default function StudioAudioPanel({
                 <button
                   type="button"
                   onClick={() => void onSubtitleOffsetChange(0)}
-                  className="inline-flex min-h-[44px] items-center gap-1 rounded-lg bg-[#1B1F2C] px-3 text-[11px] text-[#A1A7B8] hover:text-white"
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-lg bg-[#181D26] px-3 text-[11px] text-[#A7ADB8] hover:text-[#F2EFE9]"
                 >
                   <RotateCcw className="h-3 w-3" aria-hidden="true" />
                   <span>{STRINGS.audio.subtitleOffsetReset}</span>
@@ -976,11 +978,11 @@ export default function StudioAudioPanel({
             step={0.1}
             value={subtitleOffsetSec}
             onChange={(e) => void onSubtitleOffsetChange(Number(e.target.value))}
-            className="mt-2 h-2 w-full cursor-pointer accent-[#6D6AF6]"
+            className="mt-2 h-2 w-full cursor-pointer accent-[#FFB454]"
           />
 
           {!voiceEnabled ? (
-            <p className="mt-1.5 text-[11px] text-[#6F7689]">
+            <p className="mt-1.5 text-[11px] text-[#8A92A0]">
               {STRINGS.audio.subtitleOnlyModeNote}
             </p>
           ) : null}
