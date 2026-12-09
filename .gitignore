@@ -5,3 +5,5 @@ coverage/
 *.log
 .env*
 !.env.example
+.venv/
+.lemo-deps.lock/
